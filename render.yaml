@@ -1,0 +1,40 @@
+services:
+  - type: web
+    name: yapevoz-api
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: free
+    healthCheckPath: /health/ready
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: STORAGE_DRIVER
+        value: postgres
+      - key: PG_SSL
+        value: "true"
+      - key: AUTO_MIGRATE
+        value: "true"
+      - key: SERVE_WEB
+        value: "true"
+      - key: DATABASE_URL
+        sync: false
+      - key: REDIS_URL
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: MASTER_ENCRYPTION_KEY
+        generateValue: true
+      - key: ADMIN_API_KEY
+        generateValue: true
+      - key: OWNER_INVITE_CODE
+        sync: false
+      - key: ADMIN_OWNER_PHONES
+        sync: false
+      - key: FIREBASE_SERVICE_ACCOUNT_JSON
+        sync: false
+      - key: TRIAL_DAYS
+        value: "14"
+      - key: GRACE_HOURS
+        value: "48"
+      - key: MAX_WORKERS_PER_TENANT
+        value: "5"

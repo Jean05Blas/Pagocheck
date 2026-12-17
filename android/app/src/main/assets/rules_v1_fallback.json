@@ -1,0 +1,73 @@
+{
+  "version": 1,
+  "allowed_packages": [
+    { "package_name": "com.bcp.innovacxion.yapeapp", "provider": "yape", "cert_sha256s": [] },
+    { "package_name": "com.bcp.bank.bcp", "provider": "plin_bcp", "cert_sha256s": [] },
+    { "package_name": "pe.com.interbank", "provider": "plin_ibk", "cert_sha256s": [] },
+    { "package_name": "com.bbva.nxt_peru", "provider": "plin_bbva", "cert_sha256s": [] },
+    { "package_name": "pe.com.scotiabank.blpm.android.client", "provider": "plin_scotia", "cert_sha256s": [] },
+    { "package_name": "pe.com.banBifBanking.icBanking.androidUI", "provider": "plin_banbif", "cert_sha256s": [] }
+  ],
+  "ignore_patterns": [
+    "(?i)(enviaste|yapeaste|plineaste|transferiste|pagaste|realiza(ste)? un pago)",
+    "(?i)(promoci[oó]n|descuento|gana|sorteo|cr[eé]dito|pr[eé]stamo)"
+  ],
+  "rules": [
+    {
+      "id": "yape_pago_v1",
+      "provider": "yape",
+      "package_name": "com.bcp.innovacxion.yapeapp",
+      "pattern": "(?i)(?:confirmaci[oó]n de pago\\s+)?(.+?)\\s+te\\s+envi[oó]\\s+un\\s+pago\\s+por\\s+S/\\s*([0-9,]+(?:\\.\\d{1,2})?)\\.?(?:\\s+El\\s+c[oó]d\\.\\s*de\\s+seguridad\\s+es:?\\s*(\\d{3,6}))?",
+      "groups_map": { "sender": 1, "amount": 2, "security_code": 3 },
+      "priority": 10
+    },
+    {
+      "id": "yape_te_yapeo_v1",
+      "provider": "yape",
+      "package_name": "com.bcp.innovacxion.yapeapp",
+      "pattern": "(?i)¡?te\\s+yape[oó]\\s+(.+?)\\s+S/\\s*([0-9,]+(?:\\.\\d{1,2})?)(?:.*c[oó]d(?:igo)?\\s*(?:de\\s*seguridad)?\\s*:?\\s*(\\d{3,6}))?",
+      "groups_map": { "sender": 1, "amount": 2, "security_code": 3 },
+      "priority": 20
+    },
+    {
+      "id": "plin_bcp_v1",
+      "provider": "plin_bcp",
+      "package_name": "com.bcp.bank.bcp",
+      "pattern": "(?i)(?:recibiste\\s+un\\s+plin\\s+de|te\\s+pline[oó])\\s+(.+?)\\s+(?:por\\s+)?S/\\s*([0-9,]+(?:\\.\\d{1,2})?)",
+      "groups_map": { "sender": 1, "amount": 2 },
+      "priority": 10
+    },
+    {
+      "id": "plin_ibk_v1",
+      "provider": "plin_ibk",
+      "package_name": "pe.com.interbank",
+      "pattern": "(?i)(?:recibiste\\s+un\\s+plin\\s+de|te\\s+pline[oó])\\s+(.+?)\\s+(?:por\\s+)?S/\\s*([0-9,]+(?:\\.\\d{1,2})?)",
+      "groups_map": { "sender": 1, "amount": 2 },
+      "priority": 10
+    },
+    {
+      "id": "plin_bbva_v1",
+      "provider": "plin_bbva",
+      "package_name": "com.bbva.nxt_peru",
+      "pattern": "(?i)(.+?)\\s+te\\s+(?:ha\\s+)?plineado\\s+S/\\s*([0-9,]+(?:\\.\\d{1,2})?)",
+      "groups_map": { "sender": 1, "amount": 2 },
+      "priority": 10
+    },
+    {
+      "id": "plin_scotia_v1",
+      "provider": "plin_scotia",
+      "package_name": "pe.com.scotiabank.blpm.android.client",
+      "pattern": "(?i)recibiste\\s+S/\\s*([0-9,]+(?:\\.\\d{1,2})?)\\s+de\\s+(.+?)\\s+v[ií]a\\s+plin",
+      "groups_map": { "amount": 1, "sender": 2 },
+      "priority": 10
+    },
+    {
+      "id": "plin_banbif_v1",
+      "provider": "plin_banbif",
+      "package_name": "pe.com.banBifBanking.icBanking.androidUI",
+      "pattern": "(?i)plin\\s+recibido\\s+de\\s+(.+?)\\s+por\\s+S/\\s*([0-9,]+(?:\\.\\d{1,2})?)",
+      "groups_map": { "sender": 1, "amount": 2 },
+      "priority": 10
+    }
+  ]
+}

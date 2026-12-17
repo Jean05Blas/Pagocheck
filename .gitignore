@@ -1,0 +1,32 @@
+# Secrets & environment files (NEVER commit)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.jks
+*.keystore
+*firebase-adminsdk*.json
+*service-account*.json
+android/app/google-services.json
+
+# Node / Web / Build artifacts
+**/node_modules/
+**/dist/
+**/.vite/
+**/*.tsbuildinfo
+npm-debug.log*
+
+# Android / Gradle
+android/.gradle/
+android/.kotlin/
+android/local.properties
+android/**/build/
+android/*.iml
+android/.idea/
+*.apk
+*.aab
+
+# OS & Editors
+.DS_Store
+Thumbs.db

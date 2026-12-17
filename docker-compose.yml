@@ -1,0 +1,60 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: yapevoz-postgres
+    environment:
+      POSTGRES_USER: yapevoz
+      POSTGRES_PASSWORD: yapevoz_dev
+      POSTGRES_DB: yapevoz
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./backend/migrations:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U yapevoz -d yapevoz"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: yapevoz-redis
+    ports:
+      - "6379:6379"
+    command: ["redis-server", "--appendonly", "yes"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: yapevoz-backend
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      PORT: 3000
+      HOST: 0.0.0.0
+      NODE_ENV: production
+      STORAGE_DRIVER: postgres
+      DATABASE_URL: postgres://yapevoz:yapevoz_dev@postgres:5432/yapevoz
+      REDIS_URL: redis://redis:6379
+      JWT_SECRET: ${JWT_SECRET:-dev-jwt-secret-change-me-in-production-32bytes}
+      MASTER_ENCRYPTION_KEY: ${MASTER_ENCRYPTION_KEY:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}
+      ADMIN_API_KEY: ${ADMIN_API_KEY:-dev-admin-key-change-me}
+      CORS_ORIGINS: http://localhost:5173,http://127.0.0.1:5173
+      TRIAL_DAYS: 14
+      GRACE_HOURS: 48
+      MAX_WORKERS_PER_TENANT: 5
+    ports:
+      - "3000:3000"
+
+volumes:
+  postgres_data:
