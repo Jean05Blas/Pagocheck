@@ -52,6 +52,10 @@ class SecureCredentialStore @Inject constructor(
     private var ephemeralAdminToken: String? = null
 
     fun init() {
+        val saved = prefs.getString(KEY_SERVER_URL, null)?.trim()?.trimEnd('/')
+        if (saved == LEGACY_EMULATOR_URL && DEFAULT_SERVER_URL != LEGACY_EMULATOR_URL) {
+            prefs.edit().remove(KEY_SERVER_URL).apply()
+        }
         _sessionFlow.value = readStoreContext()
         _settingsFlow.value = readTenantSettings()
         _serverUrlFlow.value = getServerUrl()
@@ -204,7 +208,9 @@ class SecureCredentialStore @Inject constructor(
     }
 
     private companion object {
-        const val DEFAULT_SERVER_URL = "http://10.0.2.2:3000"
+        const val LEGACY_EMULATOR_URL = "http://10.0.2.2:3000"
+        val DEFAULT_SERVER_URL: String
+            get() = BuildConfig.DEFAULT_SERVER_URL.trim().trimEnd('/')
         const val PREFS_NAME = "yape_alert_secure_prefs"
         const val KEY_SERVER_URL = "server_url"
         const val KEY_TENANT_ID = "tenant_id"

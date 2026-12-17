@@ -163,6 +163,10 @@ fun ServerConfigDialog(
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     AssistChip(
+                        onClick = { urlInput = "https://yapevoz-api-7cic.onrender.com" },
+                        label = { Text("Nube Render") }
+                    )
+                    AssistChip(
                         onClick = { urlInput = "http://10.0.2.2:3000" },
                         label = { Text("Emulador") }
                     )

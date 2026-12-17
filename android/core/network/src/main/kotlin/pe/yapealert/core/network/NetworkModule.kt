@@ -39,9 +39,9 @@ object NetworkModule {
             }
         }
         return OkHttpClient.Builder()
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(20, TimeUnit.SECONDS)
-            .writeTimeout(15, TimeUnit.SECONDS)
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(65, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
             .pingInterval(25, TimeUnit.SECONDS)
             .addInterceptor(bearerAuthInterceptor)
             .addNetworkInterceptor(hmacSigningNetworkInterceptor)

@@ -11,6 +11,12 @@ android {
 
     defaultConfig {
         minSdk = 29
+        val apiBaseUrl = (project.findProperty("YAPE_API_BASE_URL") as String?) ?: "https://yapevoz-api-7cic.onrender.com"
+        buildConfigField("String", "DEFAULT_SERVER_URL", "\"$apiBaseUrl\"")
+    }
+
+    buildFeatures {
+        buildConfig = true
     }
 
     compileOptions {
