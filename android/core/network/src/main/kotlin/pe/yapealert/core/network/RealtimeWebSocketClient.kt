@@ -75,7 +75,12 @@ class RealtimeWebSocketClient @Inject constructor(
                     }
 
                     override fun onMessage(webSocket: WebSocket, text: String) {
-                        parseFrame(text)?.let { _events.tryEmit(it) }
+                        val parsed = parseFrame(text) ?: return
+                        _events.tryEmit(parsed)
+                        if (parsed is RealtimeEvent.DeviceRevoked) {
+                            shouldRun = false
+                            webSocket.close(1000, "device_revoked")
+                        }
                     }
 
                     override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {

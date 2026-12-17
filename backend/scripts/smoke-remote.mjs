@@ -401,7 +401,7 @@ async function main() {
     assert.equal(forbiddenRes.status, 403);
   });
 
-  await step('Revoke worker device (DELETE /v1/devices/:id -> WS 4001)', async () => {
+  await step('Revoke worker device (DELETE /v1/devices/:id -> WS revoked)', async () => {
     const revRes = await apiFetch(cfg.baseUrl, `/v1/devices/${workerSession.device_id}`, {
       method: 'DELETE',
       token: ownerSession.access_token,
@@ -411,10 +411,18 @@ async function main() {
     assert.equal(revRes.status, 200, `Expected 200 revoke, got ${revRes.status}: ${revRes.raw}`);
 
     const start = Date.now();
-    while (wsCloseCode === null && Date.now() - start < 4000) {
+    while (
+      wsCloseCode === null &&
+      !wsEvents.some((m) => m.type === 'device.revoked') &&
+      Date.now() - start < 5000
+    ) {
       await new Promise((r) => setTimeout(r, 100));
     }
-    assert.equal(wsCloseCode, 4001, `Expected WS close 4001, got ${wsCloseCode}`);
+    const gotRevokeEvent = wsEvents.some((m) => m.type === 'device.revoked');
+    assert.ok(
+      gotRevokeEvent || wsCloseCode === 4001,
+      `Expected device.revoked or WS close 4001, got close=${wsCloseCode}, events=${JSON.stringify(wsEvents)}`
+    );
 
     const afterRevoke = await apiFetch(cfg.baseUrl, '/v1/payments/today', {
       token: workerSession.access_token

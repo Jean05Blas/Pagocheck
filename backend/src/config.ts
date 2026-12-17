@@ -1,4 +1,8 @@
-import 'dotenv/config';
+import dotenv from 'dotenv';
+
+if (!process.env.VITEST) {
+  dotenv.config();
+}
 
 export interface AppConfig {
   port: number;
@@ -56,7 +60,10 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
       process.env.MASTER_ENCRYPTION_KEY ??
       '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
     adminApiKey: process.env.ADMIN_API_KEY ?? 'dev-admin-key-change-me',
-    ownerInviteCode: overrides.ownerInviteCode ?? (process.env.OWNER_INVITE_CODE || undefined),
+    ownerInviteCode:
+      'ownerInviteCode' in overrides
+        ? overrides.ownerInviteCode
+        : process.env.OWNER_INVITE_CODE || undefined,
     adminOwnerPhones:
       overrides.adminOwnerPhones ??
       (process.env.ADMIN_OWNER_PHONES ?? '')

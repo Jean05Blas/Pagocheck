@@ -145,6 +145,22 @@ export class RealtimeService {
       if (meta.socket.readyState === 1 /* OPEN */) {
         meta.socket.send(payload);
       }
+      if (msg.type === 'device.revoked') {
+        setTimeout(() => {
+          try {
+            meta.socket.close(4001, 'Device revoked');
+          } catch {
+            // ignore
+          }
+        }, 50).unref();
+        setTimeout(() => {
+          try {
+            meta.socket.terminate();
+          } catch {
+            // ignore
+          }
+        }, 500).unref();
+      }
     }
   }
 
@@ -170,11 +186,20 @@ export class RealtimeService {
     const set = this.socketsByDevice.get(deviceId);
     if (!set) return;
     for (const meta of set) {
-      try {
-        meta.socket.close(code, reason);
-      } catch {
-        // ignore
-      }
+      setTimeout(() => {
+        try {
+          meta.socket.close(code, reason);
+        } catch {
+          // ignore
+        }
+      }, 100).unref();
+      setTimeout(() => {
+        try {
+          meta.socket.terminate();
+        } catch {
+          // ignore
+        }
+      }, 600).unref();
     }
   }
 

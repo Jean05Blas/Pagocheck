@@ -60,6 +60,16 @@ export function useRealtimeSocket({
         try {
           const parsed = JSON.parse(event.data) as RealtimeMessage;
           onMessageRef.current(parsed);
+          if (parsed.type === 'device.revoked') {
+            cancelled = true;
+            setStatus('closed');
+            onRevokedRef.current?.(
+              typeof parsed.data?.reason === 'string'
+                ? parsed.data.reason
+                : 'Sesión revocada por el dueño'
+            );
+            socket?.close(1000, 'Device revoked');
+          }
         } catch {
           // Ignore malformed non-JSON frame
         }
