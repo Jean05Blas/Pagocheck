@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from 'react';
+import { X } from 'lucide-react';
 import type { CreateTenantPayload } from '../types';
 
 interface CreateTenantModalProps {
@@ -9,7 +10,7 @@ interface CreateTenantModalProps {
 
 export function CreateTenantModal({ open, onClose, onCreate }: CreateTenantModalProps) {
   const [businessName, setBusinessName] = useState('');
-  const [ownerPhone, setOwnerPhone] = useState('+51');
+  const [ownerPhone, setOwnerPhone] = useState('');
   const [pin, setPin] = useState('');
   const [docNumber, setDocNumber] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -22,7 +23,7 @@ export function CreateTenantModal({ open, onClose, onCreate }: CreateTenantModal
     setError(null);
 
     const trimmedName = businessName.trim();
-    const trimmedPhone = ownerPhone.trim();
+    const trimmedPhone = ownerPhone.trim().replace(/\s+/g, '');
     const trimmedPin = pin.trim();
     const trimmedDoc = docNumber.trim();
 
@@ -30,8 +31,8 @@ export function CreateTenantModal({ open, onClose, onCreate }: CreateTenantModal
       setError('Ingresa el nombre del negocio (mínimo 2 caracteres).');
       return;
     }
-    if (!/^\+?\d{9,15}$/.test(trimmedPhone.replace(/\s+/g, ''))) {
-      setError('Ingresa un teléfono válido (ej. +51987654321).');
+    if (!/^\+?\d{9,15}$/.test(trimmedPhone)) {
+      setError('Ingresa un celular válido (ej. 987654321).');
       return;
     }
     if (!/^\d{4}$/.test(trimmedPin)) {
@@ -43,12 +44,12 @@ export function CreateTenantModal({ open, onClose, onCreate }: CreateTenantModal
     try {
       await onCreate({
         business_name: trimmedName,
-        owner_phone: trimmedPhone.replace(/\s+/g, ''),
+        owner_phone: trimmedPhone,
         pin: trimmedPin,
         ...(trimmedDoc ? { doc_number: trimmedDoc } : {}),
       });
       setBusinessName('');
-      setOwnerPhone('+51');
+      setOwnerPhone('');
       setPin('');
       setDocNumber('');
       onClose();
@@ -60,17 +61,22 @@ export function CreateTenantModal({ open, onClose, onCreate }: CreateTenantModal
   };
 
   return (
-    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="create-tenant-title">
+    <div
+      className="modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="create-tenant-title"
+    >
       <div className="modal-card">
         <div className="modal-header">
           <div>
-            <h2 id="create-tenant-title">Crear Negocio (Piloto)</h2>
-            <p className="muted">
-              Crea el tenant con sucursal y caja por defecto en estado <code>onboarding</code>.
+            <h2 id="create-tenant-title">Crear Negocio</h2>
+            <p className="pa-muted">
+              Crea el negocio con sucursal y caja principal en estado inicial.
             </p>
           </div>
           <button type="button" className="btn-icon" onClick={onClose} aria-label="Cerrar">
-            ✕
+            <X size={20} />
           </button>
         </div>
 
@@ -91,10 +97,10 @@ export function CreateTenantModal({ open, onClose, onCreate }: CreateTenantModal
 
           <div className="form-grid-2">
             <label className="field">
-              <span>Teléfono del dueño *</span>
+              <span>Celular del dueño *</span>
               <input
                 type="tel"
-                placeholder="+51987654321"
+                placeholder="987 654 321"
                 value={ownerPhone}
                 onChange={(e) => setOwnerPhone(e.target.value)}
                 required

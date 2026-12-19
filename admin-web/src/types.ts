@@ -1,3 +1,5 @@
+import type { FirebasePublicConfig } from './lib/firebase';
+
 export type HeartbeatState = 'online' | 'verifying' | 'offline' | 'unknown';
 
 export type SubscriptionStatus =
@@ -15,6 +17,13 @@ export type PaymentProvider =
   | 'plin_scotia'
   | 'plin_banbif'
   | 'plin_other';
+
+export interface PublicConfigResponse {
+  brand: string;
+  invite_code_required: boolean;
+  firebase: FirebasePublicConfig | null;
+  terms_version?: string;
+}
 
 export interface ActiveHoursSettings {
   enabled: boolean;
@@ -168,27 +177,50 @@ export interface AuditLogsResponse {
   total?: number;
 }
 
-// --- Owner Web & Worker Caja Types ---
+// --- Owner Firebase & Web Session Types ---
 
-export interface OwnerWebLoginPayload {
-  owner_phone: string;
-  pin: string;
+export interface OwnerFirebaseLoginPayload {
+  id_token: string;
+  client_type: 'web';
 }
 
-export interface OwnerWebLoginResponse {
+export interface OwnerFirebaseNeedsOnboardingResponse {
+  needs_onboarding: true;
+  email?: string | null;
+  display_name?: string | null;
+  provider?: string | null;
+}
+
+export interface OwnerSessionResponse {
+  needs_onboarding?: false;
   tenant_id: string;
   branch_id: string;
   register_id: string;
   business_name: string;
-  is_superadmin: boolean;
+  is_superadmin?: boolean;
   settings?: TenantSettings;
   access_token: string;
   refresh_token: string;
 }
 
-export interface AdminUnlockResponse {
+export type OwnerFirebaseLoginResponse =
+  | OwnerFirebaseNeedsOnboardingResponse
+  | OwnerSessionResponse;
+
+export interface OwnerFirebaseRegisterPayload {
+  id_token: string;
+  business_name: string;
+  owner_phone: string;
+  pin: string;
+  invite_code?: string;
+  client_type: 'web';
+}
+
+export interface AdminFirebaseLoginResponse {
   admin_authorized: boolean;
-  admin_token: string;
+  admin_token?: string;
+  access_token?: string;
+  email?: string | null;
 }
 
 export interface OwnerPaymentItem {
@@ -213,14 +245,39 @@ export interface OwnerSummaryResponse {
   recent_payments: OwnerPaymentItem[];
 }
 
+export interface DeviceHeartbeatSnapshot {
+  status?: HeartbeatState | 'listener_down';
+  battery_pct?: number | null;
+  network_type?: string | null;
+  nls_connected?: boolean | null;
+  volume_zero?: boolean | null;
+  bt_connected?: boolean | null;
+  last_heartbeat_at?: string | null;
+  last_seen_at?: string | null;
+}
+
 export interface DeviceItem {
   id: string;
   role: 'owner_listener' | 'worker_speaker' | string;
   device_name: string;
+  alias?: string | null;
+  is_muted?: boolean;
+  muted_until?: string | null;
+  is_paused?: boolean;
+  paused_until?: string | null;
+  heartbeat?: DeviceHeartbeatSnapshot | null;
   last_seen_at: string | null;
   is_revoked: boolean;
   revoked_at: string | null;
   created_at: string;
+}
+
+export interface PatchDevicePayload {
+  alias?: string | null;
+  is_muted?: boolean;
+  muted_until?: string | null;
+  is_paused?: boolean;
+  paused_until?: string | null;
 }
 
 export interface PairingCodeResponse {
@@ -252,6 +309,14 @@ export interface WorkerPairResponse {
   business_name: string;
 }
 
+export interface WorkerDeviceState {
+  alias?: string | null;
+  is_muted?: boolean;
+  muted_until?: string | null;
+  is_paused?: boolean;
+  paused_until?: string | null;
+}
+
 export interface WorkerPaymentItem {
   id: string;
   provider: PaymentProvider | string;
@@ -261,6 +326,7 @@ export interface WorkerPaymentItem {
   security_code?: string | null;
   occurred_at_ms: number;
   is_grouped_summary: boolean;
+  muted?: boolean;
 }
 
 export interface RealtimeMessage {
@@ -269,6 +335,7 @@ export interface RealtimeMessage {
     | 'payment.grouped_summary'
     | 'owner.status'
     | 'subscription.status'
+    | 'device.settings'
     | 'device.revoked';
   event_id?: string;
   emitted_at?: number;

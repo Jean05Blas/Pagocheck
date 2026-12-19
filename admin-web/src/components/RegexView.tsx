@@ -1,4 +1,5 @@
 import { useMemo, useState, type FormEvent } from 'react';
+import { Play, RefreshCw, UploadCloud } from 'lucide-react';
 import type {
   CreateRegexRulePayload,
   PaymentProvider,
@@ -7,7 +8,12 @@ import type {
   TestRegexPayload,
   TestRegexResponse,
 } from '../types';
-import { formatMoneyCents, formatProviderLabel, PROVIDER_OPTIONS } from '../utils/format';
+import {
+  formatMoneyCents,
+  formatProviderLabel,
+  getProviderPillClass,
+  PROVIDER_OPTIONS,
+} from '../utils/format';
 
 interface RegexViewProps {
   version: number;
@@ -66,7 +72,6 @@ export function RegexView({
 }: RegexViewProps) {
   const [providerFilter, setProviderFilter] = useState<'all' | string>('all');
 
-  // Form state for publishing a new rule
   const [provider, setProvider] = useState<PaymentProvider>('yape');
   const [packageName, setPackageName] = useState('com.bcp.innovacxion.yapeapp');
   const [pattern, setPattern] = useState(
@@ -83,8 +88,7 @@ export function RegexView({
     msg: string;
   } | null>(null);
 
-  // Live tester state
-  const [testTitle, setTestTitle] = useState('Confirmación de Pago');
+  const [testTitle, setTestTitle] = useState('Yape!');
   const [testText, setTestText] = useState(SAMPLE_NOTIFICATIONS[0].text);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<TestRegexResponse | null>(null);
@@ -191,21 +195,21 @@ export function RegexView({
       <div className="section-header">
         <div>
           <h1>Editor y Probador de Regex Remotas</h1>
-          <p className="muted">
-            Versión actual de reglas: <strong>v{version}</strong> · Prueba expresiones RE2 antes de publicarlas a los 15 locales.
+          <p className="pa-muted">
+            Versión actual de reglas: <strong>v{version}</strong> · Evalúa expresiones RE2 antes de publicarlas.
           </p>
         </div>
         <button type="button" className="btn btn-secondary" onClick={onRefresh} disabled={loading}>
-          {loading ? 'Cargando...' : '↻ Actualizar reglas'}
+          <RefreshCw size={16} />
+          {loading ? 'Cargando...' : 'Actualizar reglas'}
         </button>
       </div>
 
       <div className="regex-workspace">
-        {/* Left: Publish form + Live Tester */}
         <div className="regex-column">
           <div className="panel-card">
-            <h2>1. Probador en Vivo (POST /v1/admin/regex-rules/test)</h2>
-            <p className="muted">
+            <h2>1. Probador en Vivo</h2>
+            <p className="pa-muted">
               Pega una notificación real de Yape o Plin para verificar monto, pagador y código antes de publicar.
             </p>
 
@@ -244,7 +248,7 @@ export function RegexView({
                   rows={3}
                   value={testText}
                   onChange={(e) => setTestText(e.target.value)}
-                  placeholder="Yape! Juan Pérez te envió un pago por S/ 25.50..."
+                  placeholder="Juan Pérez te envió un pago por S/ 25.50..."
                 />
               </label>
 
@@ -254,7 +258,8 @@ export function RegexView({
                 onClick={handleRunTest}
                 disabled={testing}
               >
-                {testing ? 'Evaluando en backend...' : '▶ Probar Regex en Vivo'}
+                <Play size={16} />
+                {testing ? 'Evaluando en servidor...' : 'Probar Regex en Vivo'}
               </button>
 
               {testError && <div className="alert alert-error">{testError}</div>}
@@ -276,7 +281,7 @@ export function RegexView({
                     <div className="extracted-grid">
                       <div>
                         <span className="info-label">Monto</span>
-                        <strong className="extracted-value">
+                        <strong className="extracted-value pa-tnum">
                           {formatMoneyCents(testResult.amount_cents)}
                         </strong>
                       </div>
@@ -359,7 +364,7 @@ export function RegexView({
 
               <div className="form-grid-4">
                 <label className="field">
-                  <span>Grupo Monto (nombre o índice)</span>
+                  <span>Grupo Monto</span>
                   <input
                     type="text"
                     value={amountGroup}
@@ -368,7 +373,7 @@ export function RegexView({
                   />
                 </label>
                 <label className="field">
-                  <span>Grupo Pagador (nombre o índice)</span>
+                  <span>Grupo Pagador</span>
                   <input
                     type="text"
                     value={senderGroup}
@@ -377,7 +382,7 @@ export function RegexView({
                   />
                 </label>
                 <label className="field">
-                  <span>Grupo Código (nombre o índice)</span>
+                  <span>Grupo Código</span>
                   <input
                     type="text"
                     value={secCodeGroup}
@@ -405,20 +410,17 @@ export function RegexView({
               </label>
 
               <button type="submit" className="btn btn-primary" disabled={publishing}>
+                <UploadCloud size={16} />
                 {publishing ? 'Publicando...' : 'Publicar Regla Remota'}
               </button>
             </form>
           </div>
         </div>
 
-        {/* Right: Active Rules List */}
         <div className="panel-card">
           <div className="panel-card-header">
             <h2>Reglas por Proveedor ({filteredRules.length})</h2>
-            <select
-              value={providerFilter}
-              onChange={(e) => setProviderFilter(e.target.value)}
-            >
+            <select value={providerFilter} onChange={(e) => setProviderFilter(e.target.value)}>
               <option value="all">Todos los bancos / apps</option>
               {PROVIDER_OPTIONS.map((p) => (
                 <option key={p.value} value={p.value}>
@@ -433,10 +435,16 @@ export function RegexView({
               <article key={rule.id} className="rule-item">
                 <div className="rule-item-head">
                   <div className="rule-badges">
-                    <span className="pill-provider">{formatProviderLabel(rule.provider)}</span>
+                    <span className={`pill-provider ${getProviderPillClass(rule.provider)}`}>
+                      {formatProviderLabel(rule.provider)}
+                    </span>
                     <span className="badge badge-neutral">v{rule.version}</span>
                     <span className="badge badge-neutral">Prio {rule.priority}</span>
-                    <span className={`badge ${rule.is_active ? 'badge-sub-active' : 'badge-sub-suspended'}`}>
+                    <span
+                      className={`badge ${
+                        rule.is_active ? 'badge-sub-active' : 'badge-sub-suspended'
+                      }`}
+                    >
                       {rule.is_active ? 'Activa' : 'Inactiva'}
                     </span>
                   </div>

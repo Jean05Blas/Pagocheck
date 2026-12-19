@@ -1,6 +1,10 @@
 import { useMemo, useState } from 'react';
 import type { AdminTenantItem, SubscriptionStatus } from '../types';
-import { formatDateLima, getDaysRemaining, SUBSCRIPTION_LABELS } from '../utils/format';
+import {
+  ADMIN_SUBSCRIPTION_LABELS,
+  formatDateLima,
+  getDaysRemaining,
+} from '../utils/format';
 
 interface SubscriptionsViewProps {
   tenants: AdminTenantItem[];
@@ -60,9 +64,9 @@ export function SubscriptionsView({
     <section className="page-section">
       <div className="section-header">
         <div>
-          <h1>Gestión de Suscripciones (Cobro Manual Yape/Plin)</h1>
-          <p className="muted">
-            Activa o extiende +30 días tras confirmar un abono Yape/Plin manual, o pausa/reactiva cuentas morosas.
+          <h1>Planes y Suscripciones (Cobro Manual Yape/Plin)</h1>
+          <p className="pa-muted">
+            Activa o extiende +30 días tras confirmar un abono manual, o pausa/reactiva cuentas morosas.
           </p>
         </div>
       </div>
@@ -116,13 +120,13 @@ export function SubscriptionsView({
                   <td className="mono">{t.owner_phone}</td>
                   <td>
                     <span className={`badge badge-sub-${t.subscription_status}`}>
-                      {SUBSCRIPTION_LABELS[t.subscription_status]}
+                      {ADMIN_SUBSCRIPTION_LABELS[t.subscription_status]}
                     </span>
                   </td>
                   <td>{formatDateLima(endIso)}</td>
-                  <td>
+                  <td className="pa-tnum">
                     {daysLeft === null ? (
-                      <span className="muted">Inicia con primer pago</span>
+                      <span className="pa-muted">Inicia con primer pago</span>
                     ) : (
                       <span className={daysLeft <= 2 ? 'text-danger fw-bold' : ''}>
                         {daysLeft >= 0 ? `${daysLeft} días` : `Vencido (${Math.abs(daysLeft)}d)`}
@@ -136,7 +140,6 @@ export function SubscriptionsView({
                         className="btn btn-sm btn-primary"
                         disabled={isBusy}
                         onClick={() => handleQuick30(t)}
-                        title="Acreditar +30 días con referencia rápida"
                       >
                         +30 días
                       </button>
@@ -163,7 +166,7 @@ export function SubscriptionsView({
             })}
             {sorted.length === 0 && (
               <tr>
-                <td colSpan={6} className="text-center muted">
+                <td colSpan={6} className="text-center pa-muted">
                   No hay negocios en este estado.
                 </td>
               </tr>

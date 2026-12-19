@@ -1,10 +1,15 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { X } from 'lucide-react';
 import type {
   AdminTenantItem,
   SubscriptionAction,
   UpdateSubscriptionPayload,
 } from '../types';
-import { formatDateLima, getDaysRemaining, SUBSCRIPTION_LABELS } from '../utils/format';
+import {
+  ADMIN_SUBSCRIPTION_LABELS,
+  formatDateLima,
+  getDaysRemaining,
+} from '../utils/format';
 
 interface SubscriptionModalProps {
   tenant: AdminTenantItem | null;
@@ -75,15 +80,15 @@ export function SubscriptionModal({ tenant, onClose, onSubmit }: SubscriptionMod
         <div className="modal-header">
           <div>
             <h2 id="sub-modal-title">Gestionar Suscripción — {tenant.business_name}</h2>
-            <p className="muted">
+            <p className="pa-muted">
               Dueño: {tenant.owner_phone} · Estado actual:{' '}
               <span className={`badge badge-sub-${tenant.subscription_status}`}>
-                {SUBSCRIPTION_LABELS[tenant.subscription_status]}
+                {ADMIN_SUBSCRIPTION_LABELS[tenant.subscription_status]}
               </span>
             </p>
           </div>
           <button type="button" className="btn-icon" onClick={onClose} aria-label="Cerrar">
-            ✕
+            <X size={20} />
           </button>
         </div>
 
@@ -94,7 +99,7 @@ export function SubscriptionModal({ tenant, onClose, onSubmit }: SubscriptionMod
           </div>
           <div>
             <span className="info-label">Días restantes</span>
-            <strong>{daysLeft !== null ? `${daysLeft} días` : 'Sin fecha'}</strong>
+            <strong className="pa-tnum">{daysLeft !== null ? `${daysLeft} días` : 'Sin fecha'}</strong>
           </div>
           <div>
             <span className="info-label">Nueva fecha estimada</span>
@@ -176,8 +181,8 @@ export function SubscriptionModal({ tenant, onClose, onSubmit }: SubscriptionMod
                 <label className="field">
                   <span>Plan</span>
                   <select value={planCode} onChange={(e) => setPlanCode(e.target.value)}>
-                    <option value="pilot_bodega_19">Piloto Bodega (S/ 19 / mes)</option>
-                    <option value="pilot_negocio_39">Piloto Negocio (S/ 39 / mes)</option>
+                    <option value="pilot_bodega_19">Bodega (S/ 19 / mes)</option>
+                    <option value="pilot_negocio_39">Negocio (S/ 39 / mes)</option>
                     <option value="pilot_cortesia">Cortesía Piloto</option>
                   </select>
                 </label>
@@ -191,7 +196,7 @@ export function SubscriptionModal({ tenant, onClose, onSubmit }: SubscriptionMod
               type="text"
               placeholder={
                 action === 'suspend'
-                  ? 'Ej. Falta de pago tras periodo de gracia 24h'
+                  ? 'Ej. Falta de pago tras periodo de gracia'
                   : 'Ej. Confirmado abono Yape en cuenta operador'
               }
               value={notes}

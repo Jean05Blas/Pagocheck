@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from 'react';
+import { KeyRound, X } from 'lucide-react';
 
 interface PinPromptModalProps {
   open: boolean;
@@ -45,15 +46,25 @@ export function PinPromptModal({
   };
 
   return (
-    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="pin-prompt-title">
+    <div
+      className="modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="pin-prompt-title"
+    >
       <div className="modal-card">
         <div className="modal-header">
-          <div>
-            <h2 id="pin-prompt-title">{title}</h2>
-            <p className="muted">{description}</p>
+          <div className="pa-modal-title-row">
+            <span className="pa-icon-badge pa-icon-indigo">
+              <KeyRound size={20} />
+            </span>
+            <div>
+              <h2 id="pin-prompt-title">{title}</h2>
+              <p className="pa-muted">{description}</p>
+            </div>
           </div>
           <button type="button" className="btn-icon" onClick={onClose} aria-label="Cerrar">
-            ✕
+            <X size={20} />
           </button>
         </div>
 
@@ -61,7 +72,7 @@ export function PinPromptModal({
           {error && <div className="alert alert-error">{error}</div>}
 
           <label className="field">
-            <span>PIN de seguridad del dueño (4 dígitos)</span>
+            <span>PIN de seguridad (4 dígitos)</span>
             <input
               type="password"
               inputMode="numeric"

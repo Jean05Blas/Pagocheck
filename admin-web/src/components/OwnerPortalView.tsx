@@ -1,72 +1,69 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import QRCode from 'qrcode';
+import {
+  Battery,
+  Bluetooth,
+  Check,
+  Clock,
+  Copy,
+  Edit3,
+  Eye,
+  EyeOff,
+  Inbox,
+  LogOut,
+  PauseCircle,
+  PlayCircle,
+  Plus,
+  RefreshCw,
+  Settings,
+  ShieldCheck,
+  Trash2,
+  Users,
+  Volume2,
+  VolumeX,
+  Wallet,
+} from 'lucide-react';
 import {
   ApiError,
   createPairingCode,
-  createRegexRule,
-  createTenant,
-  fetchAuditLogs,
   fetchDevices,
-  fetchOverview,
   fetchOwnerSummary,
-  fetchRegexRules,
   fetchTenantSettings,
+  patchDeviceControl,
   patchTenantSettings,
   revokeDevice,
-  testRegexRule,
-  unlockAdminAccess,
-  updateTenantSubscription,
-  type AdminClientConfig,
 } from '../api/adminClient';
 import { useRealtimeSocket } from '../hooks/useRealtimeSocket';
 import type {
-  AdminTenantItem,
-  AuditLogItem,
-  CreateRegexRulePayload,
-  CreateTenantPayload,
   DeviceItem,
-  OverviewResponse,
   OwnerPaymentItem,
+  OwnerSessionResponse,
   OwnerSummaryResponse,
-  OwnerWebLoginResponse,
   PairingCodeResponse,
+  PatchDevicePayload,
   RealtimeMessage,
-  RegexRuleItem,
   TenantSettings,
-  TestRegexPayload,
-  TestRegexResponse,
-  UpdateSubscriptionPayload,
 } from '../types';
 import {
+  formatCountdownMmSs,
   formatDateLima,
   formatMoneyCents,
   formatProviderLabel,
   formatRelativeTime,
+  getProviderPillClass,
+  getWorkerVisualState,
+  isDeviceCurrentlyMuted,
+  isDeviceCurrentlyPaused,
   SUBSCRIPTION_LABELS,
 } from '../utils/format';
-import { AdminUnlockModal } from './AdminUnlockModal';
-import { AuditLogsView } from './AuditLogsView';
-import { CreateTenantModal } from './CreateTenantModal';
-import { MonitorView } from './MonitorView';
 import { PinPromptModal } from './PinPromptModal';
-import { RegexView } from './RegexView';
-import { SubscriptionModal } from './SubscriptionModal';
-import { SubscriptionsView } from './SubscriptionsView';
+import { TermsModal } from './TermsModal';
 
-type OwnerTabId =
-  | 'summary'
-  | 'devices'
-  | 'settings'
-  | 'admin_monitor'
-  | 'admin_subs'
-  | 'admin_regex'
-  | 'admin_audit';
+type OwnerTabId = 'payments' | 'team' | 'settings';
 
 interface OwnerPortalViewProps {
   apiUrl: string;
-  session: OwnerWebLoginResponse;
-  adminToken: string | null;
-  onAdminTokenUnlocked: (token: string) => void;
+  session: OwnerSessionResponse;
   onRefreshToken: () => Promise<string | null>;
   onLogout: (reason?: string) => void;
 }
@@ -95,26 +92,32 @@ const DAY_LABELS: Array<{ day: number; short: string }> = [
 export function OwnerPortalView({
   apiUrl,
   session,
-  adminToken,
-  onAdminTokenUnlocked,
   onRefreshToken,
   onLogout,
 }: OwnerPortalViewProps) {
-  const [activeTab, setActiveTab] = useState<OwnerTabId>('summary');
+  const [activeTab, setActiveTab] = useState<OwnerTabId>('payments');
   const [hideAmounts, setHideAmounts] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [termsOpen, setTermsOpen] = useState(false);
 
-  // Owner Summary & Live Payments
+  // Summary & Live payments
   const [summary, setSummary] = useState<OwnerSummaryResponse | null>(null);
   const [loadingSummary, setLoadingSummary] = useState(true);
+  const [paymentSearch, setPaymentSearch] = useState('');
+  const [providerFilter, setProviderFilter] = useState<'all' | 'yape' | 'plin'>('all');
   const seenPaymentIdsRef = useRef<Set<string>>(new Set());
+  const verifiedPinRef = useRef<string | null>(null);
 
-  // Devices & Pairing
+  // Team & Pairing
   const [devices, setDevices] = useState<DeviceItem[]>([]);
   const [loadingDevices, setLoadingDevices] = useState(false);
   const [pairingResult, setPairingResult] = useState<PairingCodeResponse | null>(null);
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
+  const [countdownText, setCountdownText] = useState('');
+  const [copiedCode, setCopiedCode] = useState(false);
+  const [editingAliasDevice, setEditingAliasDevice] = useState<DeviceItem | null>(null);
+  const [aliasDraft, setAliasDraft] = useState('');
 
   // Settings
   const [settings, setSettings] = useState<TenantSettings>(session.settings ?? DEFAULT_SETTINGS);
@@ -135,44 +138,6 @@ export function OwnerPortalView({
     action: null,
   });
 
-  // Admin unlock & integrated Admin state
-  const [unlockModalOpen, setUnlockModalOpen] = useState(false);
-  const hasAdminAccess = Boolean(session.is_superadmin || adminToken);
-  const adminBearer = adminToken || (session.is_superadmin ? session.access_token : '');
-  const adminClientConfig: AdminClientConfig = useMemo(
-    () => ({ baseUrl: apiUrl, bearerToken: adminBearer }),
-    [apiUrl, adminBearer],
-  );
-
-  const [adminOverview, setAdminOverview] = useState<OverviewResponse>({
-    summary: {
-      total_tenants: 0,
-      online_count: 0,
-      verifying_count: 0,
-      offline_count: 0,
-      active_trials: 0,
-      past_due_count: 0,
-      suspended_count: 0,
-    },
-    tenants: [],
-  });
-  const [loadingAdminOverview, setLoadingAdminOverview] = useState(false);
-  const [autoRefreshAdmin, setAutoRefreshAdmin] = useState(true);
-  const [createTenantOpen, setCreateTenantOpen] = useState(false);
-  const [subModalTenant, setSubModalTenant] = useState<AdminTenantItem | null>(null);
-
-  const [regexVersion, setRegexVersion] = useState(0);
-  const [regexRules, setRegexRules] = useState<RegexRuleItem[]>([]);
-  const [loadingRegex, setLoadingRegex] = useState(false);
-
-  const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
-  const [auditTotal, setAuditTotal] = useState<number | undefined>(undefined);
-  const [loadingAudit, setLoadingAudit] = useState(false);
-  const [auditTenantId, setAuditTenantId] = useState('');
-  const [auditAction, setAuditAction] = useState('');
-  const [auditOffset, setAuditOffset] = useState(0);
-  const auditLimit = 30;
-
   const showToast = (msg: string) => {
     setToast(msg);
     window.setTimeout(() => {
@@ -185,7 +150,7 @@ export function OwnerPortalView({
       if (err instanceof ApiError && err.status === 401) {
         const next = await onRefreshToken();
         if (!next) {
-          onLogout('Tu sesión expiró. Ingresa nuevamente.');
+          onLogout('Tu sesión venció. Vuelve a ingresar.');
           return true;
         }
         return false;
@@ -207,7 +172,7 @@ export function OwnerPortalView({
       setErrorBanner(null);
     } catch (err) {
       if (await handleAuthError(err)) return;
-      setErrorBanner(err instanceof Error ? err.message : 'Error cargando resumen del dueño');
+      setErrorBanner(err instanceof Error ? err.message : 'No pudimos cargar tus cobros.');
     } finally {
       setLoadingSummary(false);
     }
@@ -220,7 +185,7 @@ export function OwnerPortalView({
       setDevices(data.devices);
     } catch (err) {
       if (await handleAuthError(err)) return;
-      setErrorBanner(err instanceof Error ? err.message : 'Error cargando dispositivos');
+      setErrorBanner(err instanceof Error ? err.message : 'No pudimos cargar tus equipos.');
     } finally {
       setLoadingDevices(false);
     }
@@ -231,23 +196,21 @@ export function OwnerPortalView({
       const data = await fetchTenantSettings(apiUrl, session.access_token);
       if (data.settings) setSettings(data.settings);
     } catch {
-      // Summary/web-login already provides settings as primary source
+      // Initial settings already come from login/summary
     }
   }, [apiUrl, session.access_token]);
 
   useEffect(() => {
     void loadSummary();
     void loadSettings();
-  }, [loadSummary, loadSettings]);
+    void loadDevices();
+  }, [loadSummary, loadSettings, loadDevices]);
 
-  useEffect(() => {
-    if (activeTab === 'devices') void loadDevices();
-  }, [activeTab, loadDevices]);
-
-  // Render QR image whenever pairingResult updates
+  // Render QR + live 5-min countdown when pairingResult exists
   useEffect(() => {
     if (!pairingResult?.qr_payload) {
       setQrDataUrl(null);
+      setCountdownText('');
       return;
     }
     void QRCode.toDataURL(pairingResult.qr_payload, {
@@ -257,6 +220,13 @@ export function OwnerPortalView({
     })
       .then((url) => setQrDataUrl(url))
       .catch(() => setQrDataUrl(null));
+
+    setCountdownText(formatCountdownMmSs(pairingResult.expires_at));
+    const timer = window.setInterval(() => {
+      const next = formatCountdownMmSs(pairingResult.expires_at);
+      setCountdownText(next);
+    }, 1000);
+    return () => window.clearInterval(timer);
   }, [pairingResult]);
 
   // Live WS for Owner Portal
@@ -290,7 +260,7 @@ export function OwnerPortalView({
           last_7_days_cents: isGrouped
             ? prev.last_7_days_cents
             : prev.last_7_days_cents + amountCents,
-          recent_payments: [incoming, ...prev.recent_payments].slice(0, 30),
+          recent_payments: [incoming, ...prev.recent_payments].slice(0, 40),
         };
       });
     } else if (msg.type === 'subscription.status') {
@@ -308,78 +278,6 @@ export function OwnerPortalView({
     onMessage: handleWsMessage,
   });
 
-  // --- Integrated Admin loaders ---
-  const loadAdminOverview = useCallback(async () => {
-    if (!hasAdminAccess) return;
-    setLoadingAdminOverview(true);
-    try {
-      const data = await fetchOverview(adminClientConfig);
-      setAdminOverview(data);
-      setErrorBanner(null);
-    } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : 'Error cargando Monitor Admin');
-    } finally {
-      setLoadingAdminOverview(false);
-    }
-  }, [hasAdminAccess, adminClientConfig]);
-
-  const loadAdminRegex = useCallback(async () => {
-    if (!hasAdminAccess) return;
-    setLoadingRegex(true);
-    try {
-      const data = await fetchRegexRules(adminClientConfig);
-      setRegexVersion(data.version);
-      setRegexRules(data.rules);
-    } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : 'Error cargando Regex');
-    } finally {
-      setLoadingRegex(false);
-    }
-  }, [hasAdminAccess, adminClientConfig]);
-
-  const loadAdminAudit = useCallback(async () => {
-    if (!hasAdminAccess) return;
-    setLoadingAudit(true);
-    try {
-      const data = await fetchAuditLogs(adminClientConfig, {
-        tenant_id: auditTenantId || undefined,
-        action: auditAction || undefined,
-        limit: auditLimit,
-        offset: auditOffset,
-      });
-      setAuditLogs(data.items);
-      setAuditTotal(data.total);
-    } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : 'Error cargando Auditoría');
-    } finally {
-      setLoadingAudit(false);
-    }
-  }, [hasAdminAccess, adminClientConfig, auditTenantId, auditAction, auditOffset]);
-
-  useEffect(() => {
-    if (!hasAdminAccess) return;
-    if (activeTab === 'admin_monitor' || activeTab === 'admin_subs') void loadAdminOverview();
-    if (activeTab === 'admin_regex') void loadAdminRegex();
-    if (activeTab === 'admin_audit') {
-      if (adminOverview.tenants.length === 0) void loadAdminOverview();
-      void loadAdminAudit();
-    }
-  }, [
-    hasAdminAccess,
-    activeTab,
-    loadAdminOverview,
-    loadAdminRegex,
-    loadAdminAudit,
-    adminOverview.tenants.length,
-  ]);
-
-  useEffect(() => {
-    if (!hasAdminAccess || !autoRefreshAdmin || activeTab !== 'admin_monitor') return;
-    const id = window.setInterval(() => void loadAdminOverview(), 15_000);
-    return () => window.clearInterval(id);
-  }, [hasAdminAccess, autoRefreshAdmin, activeTab, loadAdminOverview]);
-
-  // --- Owner actions requiring PIN ---
   const askPinFor = (opts: {
     title: string;
     description: string;
@@ -390,195 +288,248 @@ export function OwnerPortalView({
     setPinModal({ open: true, ...opts });
   };
 
-  const handleUnlockAdmin = async (key: string) => {
-    const res = await unlockAdminAccess(apiUrl, session.access_token, key);
-    if (res.admin_authorized && res.admin_token) {
-      onAdminTokenUnlocked(res.admin_token);
-      setActiveTab('admin_monitor');
-      showToast('Modo Admin / Operador desbloqueado.');
-    }
-  };
-
-  const handleCreateTenantAdmin = async (payload: CreateTenantPayload) => {
-    await createTenant(adminClientConfig, payload);
-    showToast(`Negocio "${payload.business_name}" creado.`);
-    await loadAdminOverview();
-  };
-
-  const handleUpdateSubscriptionAdmin = async (
-    tenantId: string,
-    payload: UpdateSubscriptionPayload,
+  const applyWorkerPatch = async (
+    device: DeviceItem,
+    payload: PatchDevicePayload,
+    successMsg: string,
+    title?: string,
+    description?: string,
   ) => {
-    await updateTenantSubscription(adminClientConfig, tenantId, payload);
-    showToast('Suscripción actualizada.');
-    await loadAdminOverview();
+    const runWithPin = async (pin: string) => {
+      try {
+        await patchDeviceControl(apiUrl, session.access_token, device.id, payload, pin);
+        verifiedPinRef.current = pin;
+        showToast(successMsg);
+        await loadDevices();
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 403) {
+          verifiedPinRef.current = null;
+        }
+        throw err;
+      }
+    };
+
+    if (verifiedPinRef.current) {
+      try {
+        await runWithPin(verifiedPinRef.current);
+        return;
+      } catch (err) {
+        if (!(err instanceof ApiError && err.status === 403)) {
+          setErrorBanner(err instanceof Error ? err.message : 'No pudimos actualizar este equipo.');
+          return;
+        }
+      }
+    }
+
+    askPinFor({
+      title: title ?? 'Confirmar cambio en equipo',
+      description:
+        description ??
+        `Ingresa tu PIN de 4 dígitos para actualizar "${device.alias || device.device_name}".`,
+      confirmLabel: 'Confirmar',
+      action: runWithPin,
+    });
   };
 
-  const handleCreateRegexAdmin = async (payload: CreateRegexRulePayload) => {
-    await createRegexRule(adminClientConfig, payload);
-    showToast('Regla Regex publicada.');
-    await loadAdminRegex();
+  const handleSaveAlias = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!editingAliasDevice) return;
+    const target = editingAliasDevice;
+    const nextAlias = aliasDraft.trim() || null;
+    setEditingAliasDevice(null);
+    await applyWorkerPatch(
+      target,
+      { alias: nextAlias },
+      nextAlias ? `Nombre actualizado a "${nextAlias}".` : 'Alias restablecido.',
+      'Cambiar nombre del equipo',
+      `Confirma tu PIN para renombrar "${target.alias || target.device_name}".`,
+    );
   };
 
-  const handleTestRegexAdmin = async (payload: TestRegexPayload): Promise<TestRegexResponse> => {
-    return testRegexRule(adminClientConfig, payload);
-  };
+  const ownerListener = useMemo(
+    () => devices.find((d) => d.role === 'owner_listener' && !d.is_revoked) ?? null,
+    [devices],
+  );
+  const workers = useMemo(
+    () => devices.filter((d) => d.role === 'worker_speaker'),
+    [devices],
+  );
+
+  const filteredPayments = useMemo(() => {
+    const list = summary?.recent_payments ?? [];
+    const q = paymentSearch.trim().toLowerCase();
+    return list.filter((p) => {
+      if (providerFilter === 'yape' && p.provider !== 'yape') return false;
+      if (providerFilter === 'plin' && !p.provider.startsWith('plin')) return false;
+      if (!q) return true;
+      return (
+        p.sender_name.toLowerCase().includes(q) ||
+        formatProviderLabel(p.provider).toLowerCase().includes(q)
+      );
+    });
+  }, [summary?.recent_payments, paymentSearch, providerFilter]);
 
   const quickPauseActive = Boolean(
     settings.quick_pause_until && new Date(settings.quick_pause_until).getTime() > Date.now(),
   );
-
   const subStatus = summary?.subscription_status ?? 'onboarding';
 
   return (
     <div className="app-shell">
       <header className="topbar">
         <div className="brand">
-          <div className="brand-logo">Y/P</div>
+          <img src="/pagoalert-mark.svg" alt="PagoAlert" className="brand-mark-img" />
           <div>
-            <div className="brand-title">
-              {session.business_name} — Portal Dueño
-            </div>
-            <div className="brand-sub">
-              Suscripción: {SUBSCRIPTION_LABELS[subStatus]} · WS:{' '}
-              {wsStatus === 'connected'
-                ? '🟢 En vivo'
-                : wsStatus === 'reconnecting' || wsStatus === 'connecting'
-                  ? '🟡 Conectando'
-                  : '🔴 Offline'}
-            </div>
+            <div className="brand-title">{session.business_name}</div>
+            <div className="brand-sub">Portal del Dueño · PagoAlert</div>
           </div>
         </div>
 
         <div className="auth-bar">
-          {hasAdminAccess ? (
-            <span className="badge badge-sub-trial">Modo Admin Activo</span>
-          ) : (
-            <button
-              type="button"
-              className="btn btn-sm btn-dark-ghost"
-              onClick={() => setUnlockModalOpen(true)}
-            >
-              🔓 Modo Admin / Operador
-            </button>
-          )}
+          <span
+            className={`pa-live-pill ${
+              wsStatus === 'connected' ? 'is-live' : 'is-reconnecting'
+            }`}
+          >
+            <span className="pa-live-dot" />
+            {wsStatus === 'connected' ? 'En vivo' : 'Reconectando...'}
+          </span>
+
           <button type="button" className="btn btn-sm btn-secondary" onClick={() => onLogout()}>
+            <LogOut size={15} />
             Cerrar sesión
           </button>
         </div>
       </header>
 
-      <nav className="nav-tabs" aria-label="Menú del dueño">
+      <nav className="nav-tabs" aria-label="Secciones del negocio">
         <button
           type="button"
-          className={`nav-tab ${activeTab === 'summary' ? 'active' : ''}`}
-          onClick={() => setActiveTab('summary')}
+          className={`nav-tab ${activeTab === 'payments' ? 'active' : ''}`}
+          onClick={() => setActiveTab('payments')}
         >
-          Resumen y Cobros
+          <Wallet size={17} />
+          Cobros en vivo
         </button>
         <button
           type="button"
-          className={`nav-tab ${activeTab === 'devices' ? 'active' : ''}`}
-          onClick={() => setActiveTab('devices')}
+          className={`nav-tab ${activeTab === 'team' ? 'active' : ''}`}
+          onClick={() => setActiveTab('team')}
         >
-          Cajas y Trabajadores
+          <Users size={17} />
+          Equipo y Cajas
+          <span className="nav-count">{workers.filter((w) => !w.is_revoked).length}</span>
         </button>
         <button
           type="button"
           className={`nav-tab ${activeTab === 'settings' ? 'active' : ''}`}
           onClick={() => setActiveTab('settings')}
         >
-          Configuración
+          <Settings size={17} />
+          Ajustes
         </button>
-
-        {hasAdminAccess && (
-          <>
-            <span className="nav-divider" />
-            <button
-              type="button"
-              className={`nav-tab ${activeTab === 'admin_monitor' ? 'active' : ''}`}
-              onClick={() => setActiveTab('admin_monitor')}
-            >
-              Admin: Monitor
-              {adminOverview.tenants.length > 0 && (
-                <span className="nav-count">{adminOverview.tenants.length}</span>
-              )}
-            </button>
-            <button
-              type="button"
-              className={`nav-tab ${activeTab === 'admin_subs' ? 'active' : ''}`}
-              onClick={() => setActiveTab('admin_subs')}
-            >
-              Admin: Suscripciones
-            </button>
-            <button
-              type="button"
-              className={`nav-tab ${activeTab === 'admin_regex' ? 'active' : ''}`}
-              onClick={() => setActiveTab('admin_regex')}
-            >
-              Admin: Regex
-            </button>
-            <button
-              type="button"
-              className={`nav-tab ${activeTab === 'admin_audit' ? 'active' : ''}`}
-              onClick={() => setActiveTab('admin_audit')}
-            >
-              Admin: Auditoría
-            </button>
-          </>
-        )}
       </nav>
 
       <main className="main-content">
         {errorBanner && <div className="alert alert-error">{errorBanner}</div>}
         {toast && <div className="alert alert-success">{toast}</div>}
 
-        {activeTab === 'summary' && (
+        {activeTab === 'payments' && (
           <section className="page-section">
-            <div className="section-header">
-              <div>
-                <h1>Resumen Financiero y Cobros en Vivo</h1>
-                <p className="muted">
-                  Estado de suscripción:{' '}
-                  <span className={`badge badge-sub-${subStatus}`}>
-                    {SUBSCRIPTION_LABELS[subStatus]}
-                  </span>
-                  {summary?.trial_ends_at && ` · Vence ${formatDateLima(summary.trial_ends_at)}`}
-                </p>
+            {/* Hero Gradient Summary */}
+            <div className="pa-hero-card">
+              <div className="pa-hero-top">
+                <div>
+                  <span className="pa-hero-label">Cobrado hoy</span>
+                  {loadingSummary && !summary ? (
+                    <div
+                      className="pa-skeleton"
+                      style={{ height: 46, width: 190, marginTop: 6, opacity: 0.35 }}
+                    />
+                  ) : (
+                    <div className="pa-hero-amount pa-tnum">
+                      {hideAmounts
+                        ? 'S/ •••••'
+                        : formatMoneyCents(summary?.today_cents ?? 0)}
+                    </div>
+                  )}
+                </div>
+
+                <div className="row-actions">
+                  <button
+                    type="button"
+                    className="btn btn-sm pa-btn-glass"
+                    onClick={() => setHideAmounts((v) => !v)}
+                    aria-label={hideAmounts ? 'Mostrar montos' : 'Ocultar montos'}
+                  >
+                    {hideAmounts ? <Eye size={16} /> : <EyeOff size={16} />}
+                    {hideAmounts ? 'Mostrar cifras' : 'Ocultar cifras'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm pa-btn-glass"
+                    onClick={() => void loadSummary()}
+                    disabled={loadingSummary}
+                  >
+                    <RefreshCw size={15} />
+                    Actualizar
+                  </button>
+                </div>
               </div>
-              <div className="header-actions">
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={() => setHideAmounts((v) => !v)}
-                >
-                  {hideAmounts ? '👁 Mostrar cifras' : '🙈 Ocultar cifras'}
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={() => void loadSummary()}
-                  disabled={loadingSummary}
-                >
-                  {loadingSummary ? 'Cargando...' : '↻ Refrescar'}
-                </button>
+
+              <div className="pa-hero-submetrics">
+                <div className="pa-hero-subitem">
+                  <span>Ayer</span>
+                  <strong className="pa-tnum">
+                    {hideAmounts
+                      ? 'S/ ••••'
+                      : formatMoneyCents(summary?.yesterday_cents ?? 0)}
+                  </strong>
+                </div>
+                <div className="pa-hero-subitem">
+                  <span>Últimos 7 días</span>
+                  <strong className="pa-tnum">
+                    {hideAmounts
+                      ? 'S/ ••••'
+                      : formatMoneyCents(summary?.last_7_days_cents ?? 0)}
+                  </strong>
+                </div>
+                <div className="pa-hero-subitem">
+                  <span>Estado del plan</span>
+                  <strong>{SUBSCRIPTION_LABELS[subStatus]}</strong>
+                </div>
+                <div className="pa-hero-subitem">
+                  <span>Teléfono lector principal</span>
+                  <strong>
+                    {ownerListener
+                      ? ownerListener.heartbeat?.nls_connected === false ||
+                        ownerListener.heartbeat?.status === 'listener_down'
+                        ? '🔴 Lectura de avisos detenida'
+                        : ownerListener.heartbeat?.status === 'online'
+                          ? '🟢 En línea'
+                          : ownerListener.heartbeat?.status === 'verifying'
+                            ? '🟡 Verificando'
+                            : '🔴 Sin señal'
+                      : 'Sin vincular aún'}
+                  </strong>
+                </div>
               </div>
             </div>
 
             {quickPauseActive && (
-              <div className="alert alert-info">
+              <div className="alert alert-warning">
                 <span>
-                  <strong>Modo personal / pausa rápida activo</strong> hasta{' '}
-                  {formatDateLima(settings.quick_pause_until)} — los cobros entrantes no suenan en
-                  las cajas.
+                  <strong>Pausa personal activa</strong> hasta{' '}
+                  {formatDateLima(settings.quick_pause_until)} — tus cajas no anuncian cobros
+                  temporalmente.
                 </span>
                 <button
                   type="button"
                   className="btn btn-sm btn-primary"
                   onClick={() =>
                     askPinFor({
-                      title: 'Reanudar retransmisión a cajas',
-                      description: 'Confirma tu PIN para desactivar la pausa rápida.',
+                      title: 'Reanudar alertas en cajas',
+                      description: 'Confirma tu PIN para volver a anunciar los cobros.',
                       confirmLabel: 'Reanudar ahora',
                       action: async (pin) => {
                         const res = await patchTenantSettings(apiUrl, session.access_token, {
@@ -586,7 +537,7 @@ export function OwnerPortalView({
                           quick_pause_until: null,
                         });
                         setSettings(res.settings);
-                        showToast('Retransmisión a cajas reanudada.');
+                        showToast('Alertas reanudadas.');
                       },
                     })
                   }
@@ -596,105 +547,104 @@ export function OwnerPortalView({
               </div>
             )}
 
-            <div className="kpi-grid">
-              <div className="kpi-card kpi-green">
-                <span className="kpi-label">Cobrado Hoy</span>
-                <strong className="kpi-value">
-                  {hideAmounts
-                    ? 'S/ •••••'
-                    : formatMoneyCents(summary?.today_cents ?? 0)}
-                </strong>
-              </div>
-              <div className="kpi-card">
-                <span className="kpi-label">Cobrado Ayer</span>
-                <strong className="kpi-value">
-                  {hideAmounts
-                    ? 'S/ •••••'
-                    : formatMoneyCents(summary?.yesterday_cents ?? 0)}
-                </strong>
-              </div>
-              <div className="kpi-card">
-                <span className="kpi-label">Últimos 7 Días</span>
-                <strong className="kpi-value">
-                  {hideAmounts
-                    ? 'S/ •••••'
-                    : formatMoneyCents(summary?.last_7_days_cents ?? 0)}
-                </strong>
-              </div>
-            </div>
-
             <div className="panel-card">
               <div className="panel-card-header">
-                <h2>Últimos Cobros Recibidos ({summary?.recent_payments.length ?? 0})</h2>
-                <span className="muted">
-                  Código de seguridad (3 dígitos) solo visible en pantalla si está activado
-                </span>
+                <div>
+                  <h2>Cobros recientes ({filteredPayments.length})</h2>
+                  <p className="pa-muted">
+                    El código de seguridad (3 dígitos) es solo visual cuando está activado.
+                  </p>
+                </div>
+
+                <div className="chip-row">
+                  {(
+                    [
+                      ['all', 'Todos'],
+                      ['yape', 'Yape'],
+                      ['plin', 'Plin'],
+                    ] as const
+                  ).map(([val, label]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      className={`chip ${providerFilter === val ? 'chip-active' : ''}`}
+                      onClick={() => setProviderFilter(val)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
               </div>
 
-              <div className="table-wrap" style={{ boxShadow: 'none' }}>
-                <table className="data-table">
-                  <thead>
-                    <tr>
-                      <th>Monto</th>
-                      <th>App</th>
-                      <th>Pagador</th>
-                      <th>Cód. Seguridad</th>
-                      <th>Estado</th>
-                      <th>Hace</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {(summary?.recent_payments ?? []).map((p) => (
-                      <tr key={p.id}>
-                        <td className="fw-bold">
-                          {hideAmounts ? 'S/ •••' : formatMoneyCents(p.amount_cents, p.currency)}
-                        </td>
-                        <td>
-                          <span className="pill-provider">{formatProviderLabel(p.provider)}</span>
-                        </td>
-                        <td>{p.sender_name}</td>
-                        <td className="mono">
-                          {p.security_code ? (
-                            <span className="sec-code-badge">{p.security_code}</span>
-                          ) : (
-                            <span className="muted">—</span>
-                          )}
-                        </td>
-                        <td>
-                          <span
-                            className={`badge ${
-                              p.status === 'confirmed'
-                                ? 'badge-sub-active'
-                                : 'badge-sub-suspended'
-                            }`}
-                          >
-                            {p.status}
-                          </span>
-                        </td>
-                        <td className="muted">{formatRelativeTime(p.occurred_at_ms)}</td>
-                      </tr>
-                    ))}
-                    {(!summary || summary.recent_payments.length === 0) && (
+              <input
+                type="search"
+                placeholder="Buscar por nombre del cliente o billetera..."
+                value={paymentSearch}
+                onChange={(e) => setPaymentSearch(e.target.value)}
+              />
+
+              {filteredPayments.length === 0 ? (
+                <div className="empty-state" style={{ border: 'none', padding: '24px 12px' }}>
+                  <div className="empty-state-icon">
+                    <Inbox size={26} />
+                  </div>
+                  <p className="fw-bold">Aún no hay cobros hoy</p>
+                  <p className="pa-muted">
+                    Cuando llegue un Yape o Plin aparecerá aquí al instante.
+                  </p>
+                </div>
+              ) : (
+                <div className="table-wrap" style={{ boxShadow: 'none' }}>
+                  <table className="data-table">
+                    <thead>
                       <tr>
-                        <td colSpan={6} className="text-center muted">
-                          Aún no hay cobros registrados en este negocio.
-                        </td>
+                        <th>Monto</th>
+                        <th>Billetera</th>
+                        <th>Cliente</th>
+                        <th>Código (solo visual)</th>
+                        <th>Hace</th>
                       </tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
+                    </thead>
+                    <tbody>
+                      {filteredPayments.map((p) => (
+                        <tr key={p.id}>
+                          <td className="fw-bold pa-tnum">
+                            {hideAmounts
+                              ? 'S/ •••'
+                              : formatMoneyCents(p.amount_cents, p.currency)}
+                          </td>
+                          <td>
+                            <span className={`pill-provider ${getProviderPillClass(p.provider)}`}>
+                              {formatProviderLabel(p.provider)}
+                            </span>
+                          </td>
+                          <td>{p.sender_name}</td>
+                          <td className="mono">
+                            {p.security_code ? (
+                              <span className="sec-code-badge">{p.security_code}</span>
+                            ) : (
+                              <span className="pa-muted">—</span>
+                            )}
+                          </td>
+                          <td className="pa-muted">{formatRelativeTime(p.occurred_at_ms)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
           </section>
         )}
 
-        {activeTab === 'devices' && (
+        {activeTab === 'team' && (
           <section className="page-section">
             <div className="section-header">
               <div>
-                <h1>Cajas y Dispositivos Vinculados</h1>
-                <p className="muted">
-                  Genera códigos QR o de 6 dígitos (válidos por 5 min) para conectar celulares de trabajadores o vistas web de caja.
+                <h1>Equipo y Cajas</h1>
+                <p className="pa-muted">
+                  Conecta celulares o pantallas de mostrador y controla el audio, pausas o accesos
+                  de cada equipo.
                 </p>
               </div>
               <div className="header-actions">
@@ -704,122 +654,281 @@ export function OwnerPortalView({
                   onClick={() => void loadDevices()}
                   disabled={loadingDevices}
                 >
-                  ↻ Refrescar
+                  <RefreshCw size={16} />
+                  Actualizar
                 </button>
                 <button
                   type="button"
                   className="btn btn-primary"
                   onClick={() =>
                     askPinFor({
-                      title: 'Generar Código / QR de Vinculación',
-                      description: 'Ingresa tu PIN de 4 dígitos para generar un código temporal (1 uso, 5 min).',
-                      confirmLabel: 'Generar Código',
+                      title: 'Añadir trabajador o caja',
+                      description:
+                        'Ingresa tu PIN de 4 dígitos para generar un código temporal (válido 5 minutos).',
+                      confirmLabel: 'Generar código y QR',
                       action: async (pin) => {
                         const res = await createPairingCode(apiUrl, session.access_token, pin);
                         setPairingResult(res);
-                        showToast(`Código ${res.code} generado.`);
+                        setCopiedCode(false);
+                        showToast(`Código ${res.code} listo para vincular.`);
                       },
                     })
                   }
                 >
-                  + Generar Código / QR
+                  <Plus size={17} />
+                  Añadir trabajador
                 </button>
               </div>
             </div>
 
             {pairingResult && (
-              <div className="panel-card pairing-card">
+              <div className="panel-card">
+                <div className="panel-card-header">
+                  <h2>Código de vinculación {countdownText === '00:00' ? 'vencido' : 'listo'}</h2>
+                  <span
+                    className={`badge pa-tnum ${
+                      countdownText === '00:00' ? 'badge-sub-suspended' : 'badge-sub-trial'
+                    }`}
+                  >
+                    <Clock size={14} />
+                    {countdownText === '00:00'
+                      ? 'Código vencido'
+                      : `Expira en ${countdownText || '05:00'}`}
+                  </span>
+                </div>
+
                 <div className="pairing-grid">
                   {qrDataUrl && (
                     <img
                       src={qrDataUrl}
                       alt={`QR vinculación ${pairingResult.code}`}
                       className="qr-image"
+                      style={countdownText === '00:00' ? { opacity: 0.35 } : undefined}
                     />
                   )}
                   <div className="form-stack">
-                    <span className="info-label">Código de vinculación (1 uso · 5 minutos)</span>
-                    <div className="pairing-code-big mono">{pairingResult.code}</div>
-                    <p className="muted">
-                      Escanea el QR desde la app Android (&quot;Soy trabajador&quot;) o ingresa el
-                      código en &quot;Vista Caja&quot;.
+                    <span className="info-label">Código temporal de un solo uso</span>
+                    <div className="row-actions">
+                      <span className="pairing-code-big mono">{pairingResult.code}</span>
+                      {countdownText === '00:00' ? (
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-primary"
+                          onClick={() =>
+                            askPinFor({
+                              title: 'Regenerar código y QR',
+                              description:
+                                'El código anterior venció. Ingresa tu PIN de 4 dígitos para generar uno nuevo.',
+                              confirmLabel: 'Regenerar código',
+                              action: async (pin) => {
+                                const res = await createPairingCode(apiUrl, session.access_token, pin);
+                                setPairingResult(res);
+                                setCopiedCode(false);
+                                showToast(`Nuevo código ${res.code} listo.`);
+                              },
+                            })
+                          }
+                        >
+                          <RefreshCw size={15} />
+                          Regenerar código
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-secondary"
+                          onClick={() => {
+                            void navigator.clipboard?.writeText(pairingResult.code);
+                            setCopiedCode(true);
+                            window.setTimeout(() => setCopiedCode(false), 2000);
+                          }}
+                        >
+                          {copiedCode ? <Check size={15} /> : <Copy size={15} />}
+                          {copiedCode ? 'Copiado' : 'Copiar'}
+                        </button>
+                      )}
+                    </div>
+                    <p className="pa-muted">
+                      {countdownText === '00:00'
+                        ? 'Este código ya venció. Genera uno nuevo para vincular otra caja.'
+                        : 'Escanea el QR desde la app Android ("Soy trabajador") o ingresa este código en "Vista Caja".'}
                     </p>
                   </div>
                 </div>
               </div>
             )}
 
-            <div className="table-wrap">
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>Dispositivo / Caja</th>
-                    <th>Rol</th>
-                    <th>Estado</th>
-                    <th>Última actividad</th>
-                    <th className="text-right">Acción</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {devices.map((d) => (
-                    <tr key={d.id}>
-                      <td>
-                        <div className="cell-main">{d.device_name}</div>
-                        <div className="cell-sub mono">{d.id.slice(0, 12)}…</div>
-                      </td>
-                      <td>
-                        <span className="badge badge-neutral">
-                          {d.role === 'owner_listener' ? 'Dueño (Listener)' : 'Trabajador / Caja'}
+            {workers.length === 0 ? (
+              <div className="empty-state">
+                <div className="empty-state-icon">
+                  <Users size={26} />
+                </div>
+                <p className="fw-bold">Tu negocio aún no tiene cajas vinculadas</p>
+                <p className="pa-muted">
+                  Agrega un trabajador para que escuche los cobros en mostrador.
+                </p>
+              </div>
+            ) : (
+              <div className="cards-grid">
+                {workers.map((w) => {
+                  const visualState = getWorkerVisualState(w);
+                  const muted = isDeviceCurrentlyMuted(w);
+                  const paused = isDeviceCurrentlyPaused(w);
+                  const hb = w.heartbeat;
+                  const lastSeen = hb?.last_heartbeat_at || hb?.last_seen_at || w.last_seen_at;
+
+                  return (
+                    <article key={w.id} className="worker-card">
+                      <div className="worker-card-head">
+                        <div>
+                          <div className="row-actions">
+                            <h3 style={{ fontSize: 16, fontWeight: 700 }}>
+                              {w.alias || w.device_name}
+                            </h3>
+                            {!w.is_revoked && (
+                              <button
+                                type="button"
+                                className="btn-icon"
+                                style={{ minWidth: 32, minHeight: 32 }}
+                                aria-label="Editar nombre del equipo"
+                                onClick={() => {
+                                  setEditingAliasDevice(w);
+                                  setAliasDraft(w.alias || w.device_name);
+                                }}
+                              >
+                                <Edit3 size={15} />
+                              </button>
+                            )}
+                          </div>
+                          {w.alias && <p className="pa-caption">{w.device_name}</p>}
+                        </div>
+
+                        <span className={`badge badge-worker-${visualState}`}>
+                          {visualState === 'active' && (
+                            <>
+                              <Volume2 size={13} />
+                              Activo
+                            </>
+                          )}
+                          {visualState === 'muted' && (
+                            <>
+                              <VolumeX size={13} />
+                              Silenciado (solo audio)
+                            </>
+                          )}
+                          {visualState === 'paused' && (
+                            <>
+                              <PauseCircle size={13} />
+                              Pausado (sin alertas)
+                            </>
+                          )}
+                          {visualState === 'revoked' && (
+                            <>
+                              <Trash2 size={13} />
+                              Revocado
+                            </>
+                          )}
                         </span>
-                      </td>
-                      <td>
-                        <span
-                          className={`badge ${
-                            d.is_revoked ? 'badge-sub-suspended' : 'badge-sub-active'
-                          }`}
-                        >
-                          {d.is_revoked ? 'Revocado' : 'Activo'}
-                        </span>
-                      </td>
-                      <td className="muted">{formatRelativeTime(d.last_seen_at)}</td>
-                      <td className="text-right">
-                        {!d.is_revoked && d.role === 'worker_speaker' ? (
+                      </div>
+
+                      {!w.is_revoked && (
+                        <div className="worker-telemetry">
+                          <span>
+                            {hb?.status === 'online' ? '🟢 Conectado' : '⚪ En espera'} ·{' '}
+                            {formatRelativeTime(lastSeen)}
+                          </span>
+                          {hb?.battery_pct != null && (
+                            <span>
+                              <Battery size={13} style={{ verticalAlign: 'middle' }} />{' '}
+                              {hb.battery_pct}%
+                            </span>
+                          )}
+                          {hb?.volume_zero && (
+                            <span className="text-danger fw-bold">⚠ Volumen en 0</span>
+                          )}
+                          {hb?.bt_connected && (
+                            <span>
+                              <Bluetooth size={13} style={{ verticalAlign: 'middle' }} /> Parlante
+                              BT
+                            </span>
+                          )}
+                        </div>
+                      )}
+
+                      {!w.is_revoked && (
+                        <div className="worker-controls-grid">
+                          <button
+                            type="button"
+                            className={`btn btn-sm ${muted ? 'btn-active-outline' : 'btn-warn-outline'}`}
+                            title="Solo apaga la voz y avisos push. El trabajador sigue viendo los pagos en pantalla."
+                            onClick={() =>
+                              void applyWorkerPatch(
+                                w,
+                                { is_muted: !muted, muted_until: null },
+                                !muted
+                                  ? `"${w.alias || w.device_name}" silenciado (solo visual).`
+                                  : `Audio activado para "${w.alias || w.device_name}".`,
+                                !muted ? 'Silenciar audio del equipo' : 'Reactivar audio del equipo',
+                                !muted
+                                  ? 'Solo apagará la voz y avisos push; seguirá viendo los pagos en pantalla.'
+                                  : 'Volverá a anunciar los cobros con voz en este equipo.',
+                              )
+                            }
+                          >
+                            {muted ? <Volume2 size={14} /> : <VolumeX size={14} />}
+                            {muted ? 'Con audio' : 'Silenciar'}
+                          </button>
+
+                          <button
+                            type="button"
+                            className={`btn btn-sm ${paused ? 'btn-active-outline' : 'btn-paused-outline'}`}
+                            title="Detiene temporalmente todas las alertas hacia este equipo."
+                            onClick={() =>
+                              void applyWorkerPatch(
+                                w,
+                                { is_paused: !paused, paused_until: null },
+                                !paused
+                                  ? `"${w.alias || w.device_name}" pausado (sin alertas).`
+                                  : `Alertas reanudadas para "${w.alias || w.device_name}".`,
+                                !paused ? 'Pausar alertas del equipo' : 'Reanudar alertas del equipo',
+                                !paused
+                                  ? 'Detendrá temporalmente todas las alertas hacia este equipo.'
+                                  : 'Volverá a recibir alertas de cobro en este equipo.',
+                              )
+                            }
+                          >
+                            {paused ? <PlayCircle size={14} /> : <PauseCircle size={14} />}
+                            {paused ? 'Reanudar' : 'Pausar'}
+                          </button>
+
                           <button
                             type="button"
                             className="btn btn-sm btn-danger-outline"
+                            title="Desconecta y elimina este equipo de tu negocio."
                             onClick={() =>
                               askPinFor({
-                                title: `Revocar "${d.device_name}"`,
+                                title: `Revocar "${w.alias || w.device_name}"`,
                                 description:
-                                  'Desconectará inmediatamente esta caja/trabajador del WebSocket y bloqueará su acceso.',
+                                  'Desconectará y eliminará este equipo permanentemente. Tendrás que vincularlo de nuevo si vuelve a trabajar.',
                                 confirmLabel: 'Revocar acceso',
                                 danger: true,
                                 action: async (pin) => {
-                                  await revokeDevice(apiUrl, session.access_token, d.id, pin);
-                                  showToast(`Dispositivo "${d.device_name}" revocado.`);
+                                  await revokeDevice(apiUrl, session.access_token, w.id, pin);
+                                  showToast(`Equipo "${w.alias || w.device_name}" revocado.`);
                                   await loadDevices();
                                 },
                               })
                             }
                           >
+                            <Trash2 size={14} />
                             Revocar
                           </button>
-                        ) : (
-                          <span className="muted">—</span>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                  {devices.length === 0 && (
-                    <tr>
-                      <td colSpan={5} className="text-center muted">
-                        No hay dispositivos registrados todavía.
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
+                        </div>
+                      )}
+                    </article>
+                  );
+                })}
+              </div>
+            )}
           </section>
         )}
 
@@ -827,17 +936,18 @@ export function OwnerPortalView({
           <section className="page-section">
             <div className="section-header">
               <div>
-                <h1>Configuración del Negocio</h1>
-                <p className="muted">
-                  Controla la pausa rápida, visibilidad del código de seguridad y horarios comerciales.
+                <h1>Ajustes del Negocio</h1>
+                <p className="pa-muted">
+                  Personaliza la visibilidad del código de seguridad, pausa temporal y horarios de
+                  atención.
                 </p>
               </div>
             </div>
 
             <div className="panel-card">
-              <h2>Pausa Rápida (&quot;Modo Personal 1 hora&quot;)</h2>
-              <p className="muted">
-                Si vas a recibir pagos personales en tu Yape/Plin y no quieres que suenen en las cajas del local, activa una pausa temporal de 1 hora.
+              <h2>Pausa rápida (&quot;Modo personal 1 hora&quot;)</h2>
+              <p className="pa-muted">
+                Útil cuando vas a recibir cobros personales y no deseas que suenen en el local.
               </p>
               <div className="row-actions">
                 <button
@@ -846,8 +956,8 @@ export function OwnerPortalView({
                   onClick={() => {
                     const until = new Date(Date.now() + 60 * 60 * 1000).toISOString();
                     askPinFor({
-                      title: 'Activar Pausa Rápida (1 hora)',
-                      description: 'Los pagos seguirán guardándose en tu historial, pero no sonarán en las cajas durante 60 min.',
+                      title: 'Activar pausa rápida (1 hora)',
+                      description: 'Las cajas no anunciarán nuevos pagos durante los próximos 60 min.',
                       confirmLabel: 'Pausar 1 hora',
                       action: async (pin) => {
                         const res = await patchTenantSettings(apiUrl, session.access_token, {
@@ -860,7 +970,8 @@ export function OwnerPortalView({
                     });
                   }}
                 >
-                  ⏸ Pausar 1 hora
+                  <PauseCircle size={16} />
+                  Pausar 1 hora
                 </button>
                 {quickPauseActive && (
                   <button
@@ -868,7 +979,7 @@ export function OwnerPortalView({
                     className="btn btn-primary"
                     onClick={() =>
                       askPinFor({
-                        title: 'Reanudar retransmisión',
+                        title: 'Reanudar alertas',
                         description: 'Desactiva la pausa rápida inmediatamente.',
                         confirmLabel: 'Reanudar',
                         action: async (pin) => {
@@ -882,14 +993,15 @@ export function OwnerPortalView({
                       })
                     }
                   >
-                    ▶ Reanudar ahora
+                    <PlayCircle size={16} />
+                    Reanudar ahora
                   </button>
                 )}
               </div>
             </div>
 
             <div className="panel-card">
-              <h2>Privacidad y Horarios Activos</h2>
+              <h2>Privacidad y Horario Comercial</h2>
               <div className="form-stack">
                 <label className="checkbox-row">
                   <input
@@ -900,8 +1012,8 @@ export function OwnerPortalView({
                     }
                   />
                   <span>
-                    Mostrar código de seguridad de Yape (3 dígitos) en pantalla de cajas (efímero 30 min;{' '}
-                    <strong>NUNCA se lee en voz alta por TTS</strong>)
+                    Mostrar código de seguridad de Yape (3 dígitos) solo en pantalla —{' '}
+                    <strong>nunca se lee en voz alta ni se guarda permanentemente</strong>
                   </span>
                 </label>
 
@@ -916,7 +1028,7 @@ export function OwnerPortalView({
                       }))
                     }
                   />
-                  <span>Activar filtro por horario comercial (America/Lima)</span>
+                  <span>Anunciar cobros solo dentro de mi horario de atención</span>
                 </label>
 
                 {settings.active_hours.enabled && (
@@ -953,11 +1065,10 @@ export function OwnerPortalView({
 
                     <div className="form-grid-2" style={{ maxWidth: 380 }}>
                       <label className="field">
-                        <span>Inicio</span>
+                        <span>Hora de apertura</span>
                         <input
-                          type="text"
+                          type="time"
                           className="mono"
-                          placeholder="07:00"
                           value={settings.active_hours.start_hhmm}
                           onChange={(e) =>
                             setSettings((prev) => ({
@@ -968,11 +1079,10 @@ export function OwnerPortalView({
                         />
                       </label>
                       <label className="field">
-                        <span>Fin</span>
+                        <span>Hora de cierre</span>
                         <input
-                          type="text"
+                          type="time"
                           className="mono"
-                          placeholder="22:00"
                           value={settings.active_hours.end_hhmm}
                           onChange={(e) =>
                             setSettings((prev) => ({
@@ -986,13 +1096,24 @@ export function OwnerPortalView({
                   </>
                 )}
 
-                <div>
+                <div className="row-actions">
                   <button
                     type="button"
                     className="btn btn-primary"
-                    onClick={() =>
+                    onClick={() => {
+                      if (
+                        settings.active_hours.enabled &&
+                        (!/^\d{2}:\d{2}$/.test(settings.active_hours.start_hhmm) ||
+                          !/^\d{2}:\d{2}$/.test(settings.active_hours.end_hhmm))
+                      ) {
+                        setErrorBanner(
+                          'Selecciona una hora de apertura y cierre válida (formato HH:MM).',
+                        );
+                        return;
+                      }
+                      setErrorBanner(null);
                       askPinFor({
-                        title: 'Guardar Configuración',
+                        title: 'Guardar ajustes',
                         description: 'Confirma tu PIN de 4 dígitos para aplicar los cambios.',
                         confirmLabel: 'Guardar cambios',
                         action: async (pin) => {
@@ -1002,88 +1123,66 @@ export function OwnerPortalView({
                             show_security_code: settings.show_security_code,
                           });
                           setSettings(res.settings);
-                          showToast('Configuración guardada.');
+                          showToast('Ajustes guardados correctamente.');
                         },
-                      })
-                    }
+                      });
+                    }}
                   >
-                    Guardar Configuración
+                    Guardar ajustes
+                  </button>
+
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => setTermsOpen(true)}
+                  >
+                    <ShieldCheck size={16} />
+                    Términos y Condiciones
                   </button>
                 </div>
               </div>
             </div>
           </section>
         )}
-
-        {/* Integrated Admin Module inside Owner Portal */}
-        {hasAdminAccess && activeTab === 'admin_monitor' && (
-          <MonitorView
-            summary={adminOverview.summary}
-            tenants={adminOverview.tenants}
-            loading={loadingAdminOverview}
-            autoRefresh={autoRefreshAdmin}
-            onToggleAutoRefresh={() => setAutoRefreshAdmin((v) => !v)}
-            onRefresh={() => void loadAdminOverview()}
-            onOpenCreateTenant={() => setCreateTenantOpen(true)}
-            onSelectSubscription={(t) => setSubModalTenant(t)}
-          />
-        )}
-
-        {hasAdminAccess && activeTab === 'admin_subs' && (
-          <SubscriptionsView
-            tenants={adminOverview.tenants}
-            onManageTenant={(t) => setSubModalTenant(t)}
-            onQuickExtend30={(t) =>
-              handleUpdateSubscriptionAdmin(t.id, {
-                action: 'extend',
-                days: 30,
-                payment_ref: `MANUAL-${new Date().toISOString().slice(0, 10)}`,
-                plan_code: 'pilot_bodega_19',
-              })
-            }
-            onQuickToggleSuspend={(t) =>
-              handleUpdateSubscriptionAdmin(t.id, {
-                action: t.subscription_status === 'suspended' ? 'reactivate' : 'suspend',
-                ...(t.subscription_status === 'suspended' ? { days: 7 } : {}),
-              })
-            }
-          />
-        )}
-
-        {hasAdminAccess && activeTab === 'admin_regex' && (
-          <RegexView
-            version={regexVersion}
-            rules={regexRules}
-            loading={loadingRegex}
-            onRefresh={() => void loadAdminRegex()}
-            onCreateRule={handleCreateRegexAdmin}
-            onTestRegex={handleTestRegexAdmin}
-          />
-        )}
-
-        {hasAdminAccess && activeTab === 'admin_audit' && (
-          <AuditLogsView
-            logs={auditLogs}
-            total={auditTotal}
-            tenants={adminOverview.tenants}
-            loading={loadingAudit}
-            selectedTenantId={auditTenantId}
-            selectedAction={auditAction}
-            limit={auditLimit}
-            offset={auditOffset}
-            onChangeTenantId={(id) => {
-              setAuditTenantId(id);
-              setAuditOffset(0);
-            }}
-            onChangeAction={(act) => {
-              setAuditAction(act);
-              setAuditOffset(0);
-            }}
-            onChangePage={setAuditOffset}
-            onRefresh={() => void loadAdminAudit()}
-          />
-        )}
       </main>
+
+      {/* Edit Alias Modal */}
+      {editingAliasDevice && (
+        <div className="modal-backdrop" role="dialog" aria-modal="true">
+          <div className="modal-card">
+            <div className="modal-header">
+              <div>
+                <h2>Editar nombre de caja</h2>
+                <p className="pa-muted">Equipo: {editingAliasDevice.device_name}</p>
+              </div>
+            </div>
+            <form onSubmit={handleSaveAlias} className="form-stack">
+              <label className="field">
+                <span>Nombre visible (alias)</span>
+                <input
+                  type="text"
+                  placeholder="Ej. Caja Principal / Turno Tarde"
+                  value={aliasDraft}
+                  onChange={(e) => setAliasDraft(e.target.value)}
+                  autoFocus
+                />
+              </label>
+              <div className="modal-footer">
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => setEditingAliasDevice(null)}
+                >
+                  Cancelar
+                </button>
+                <button type="submit" className="btn btn-primary">
+                  Guardar nombre
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       <PinPromptModal
         open={pinModal.open}
@@ -1097,23 +1196,7 @@ export function OwnerPortalView({
         }}
       />
 
-      <AdminUnlockModal
-        open={unlockModalOpen}
-        onClose={() => setUnlockModalOpen(false)}
-        onUnlock={handleUnlockAdmin}
-      />
-
-      <CreateTenantModal
-        open={createTenantOpen}
-        onClose={() => setCreateTenantOpen(false)}
-        onCreate={handleCreateTenantAdmin}
-      />
-
-      <SubscriptionModal
-        tenant={subModalTenant}
-        onClose={() => setSubModalTenant(null)}
-        onSubmit={handleUpdateSubscriptionAdmin}
-      />
+      <TermsModal open={termsOpen} onClose={() => setTermsOpen(false)} />
     </div>
   );
 }

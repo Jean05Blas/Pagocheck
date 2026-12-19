@@ -1,9 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  BellOff,
+  LogOut,
+  PauseCircle,
+  RefreshCw,
+  RotateCcw,
+  Volume2,
+  VolumeX,
+  WifiOff,
+} from 'lucide-react';
 import { ApiError, fetchWorkerTodayPayments } from '../api/adminClient';
 import { useRealtimeSocket } from '../hooks/useRealtimeSocket';
 import type {
   HeartbeatState,
   RealtimeMessage,
+  WorkerDeviceState,
   WorkerPairResponse,
   WorkerPaymentItem,
 } from '../types';
@@ -11,6 +22,9 @@ import {
   formatMoneyCents,
   formatProviderLabel,
   formatRelativeTime,
+  getProviderPillClass,
+  isDeviceCurrentlyMuted,
+  isDeviceCurrentlyPaused,
 } from '../utils/format';
 
 interface WorkerCajaViewProps {
@@ -43,14 +57,9 @@ function playBrowserChime(): void {
   }
 }
 
-function speakPaymentSafely(item: WorkerPaymentItem): void {
-  // REGLA ESTRICTA: El código de seguridad de Yape NUNCA se lee en voz alta por TTS.
+function speakTextSafely(text: string): void {
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
   try {
-    const soles = (item.amount_cents / 100).toFixed(2).replace('.', ' con ');
-    const text = item.is_grouped_summary
-      ? 'Revisar celular del dueño, hay pagos agrupados.'
-      : `Pago recibido de ${item.sender_name}, ${soles} soles.`;
     const utterance = new SpeechSynthesisUtterance(text);
     utterance.lang = 'es-PE';
     utterance.rate = 1.02;
@@ -61,6 +70,15 @@ function speakPaymentSafely(item: WorkerPaymentItem): void {
   }
 }
 
+function speakPaymentSafely(item: WorkerPaymentItem): void {
+  // REGLA ESTRICTA: El código de seguridad de Yape NUNCA se lee en voz alta por TTS.
+  const soles = (item.amount_cents / 100).toFixed(2).replace('.', ' con ');
+  const text = item.is_grouped_summary
+    ? 'Revisar celular del dueño, hay pagos agrupados.'
+    : `Pago recibido de ${item.sender_name}, ${soles} soles.`;
+  speakTextSafely(text);
+}
+
 export function WorkerCajaView({
   apiUrl,
   session,
@@ -68,17 +86,25 @@ export function WorkerCajaView({
   onLogout,
 }: WorkerCajaViewProps) {
   const [payments, setPayments] = useState<WorkerPaymentItem[]>([]);
+  const [deviceState, setDeviceState] = useState<WorkerDeviceState>({});
   const [ownerStatus, setOwnerStatus] = useState<{
     state: HeartbeatState;
     nlsConnected: boolean;
   }>({ state: 'unknown', nlsConnected: true });
   const [subAlert, setSubAlert] = useState<string | null>(null);
-  const [browserVoiceOn, setBrowserVoiceOn] = useState(false);
+  const [revokedNotice, setRevokedNotice] = useState<string | null>(null);
+  const [localMuted, setLocalMuted] = useState(false);
+  const [freshId, setFreshId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const seenIdsRef = useRef<Set<string>>(new Set());
+  const wasPausedRef = useRef<boolean>(false);
+
+  const ownerMuted = isDeviceCurrentlyMuted(deviceState);
+  const ownerPaused = isDeviceCurrentlyPaused(deviceState);
 
   const loadToday = useCallback(async () => {
+    if (revokedNotice) return;
     setLoading(true);
     try {
       const res = await fetchWorkerTodayPayments(apiUrl, session.access_token, 0);
@@ -87,25 +113,35 @@ export function WorkerCajaView({
         seenIdsRef.current.add(item.id);
       }
       setPayments(next);
+      if (res.device_state) {
+        setDeviceState(res.device_state);
+      }
       setError(null);
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         const nextToken = await onRefreshToken();
         if (!nextToken) {
-          onLogout('Sesión de caja revocada o expirada.');
+          setRevokedNotice('Tu acceso fue retirado por el dueño o tu sesión venció.');
           return;
         }
       } else {
-        setError(err instanceof Error ? err.message : 'Error cargando pagos del día');
+        setError(err instanceof Error ? err.message : 'No pudimos cargar los cobros de hoy.');
       }
     } finally {
       setLoading(false);
     }
-  }, [apiUrl, session.access_token, onRefreshToken, onLogout]);
+  }, [apiUrl, session.access_token, onRefreshToken, revokedNotice]);
 
   useEffect(() => {
     void loadToday();
   }, [loadToday]);
+
+  useEffect(() => {
+    if (wasPausedRef.current && !ownerPaused) {
+      void loadToday();
+    }
+    wasPausedRef.current = ownerPaused;
+  }, [ownerPaused, loadToday]);
 
   const handleWsMessage = useCallback(
     (msg: RealtimeMessage) => {
@@ -125,19 +161,36 @@ export function WorkerCajaView({
       if (msg.type === 'subscription.status') {
         const status = String(msg.data.status || '');
         if (status === 'suspended') {
-          setSubAlert(
-            String(msg.data.message || 'SERVICIO PAUSADO — Revisar Yape/Plin manualmente'),
-          );
+          setSubAlert('Servicio en pausa por renovación pendiente — revisar Yape/Plin manualmente.');
         } else if (status === 'past_due') {
-          setSubAlert('Suscripción por vencer (en periodo de gracia).');
+          setSubAlert('Plan por renovar (periodo de gracia).');
         } else {
           setSubAlert(null);
         }
         return;
       }
 
+      if (msg.type === 'device.settings') {
+        const d = msg.data;
+        setDeviceState((prev) => ({
+          ...prev,
+          alias: typeof d.alias === 'string' || d.alias === null ? (d.alias as string | null) : prev.alias,
+          is_muted: typeof d.is_muted === 'boolean' ? d.is_muted : prev.is_muted,
+          muted_until:
+            typeof d.muted_until === 'string' || d.muted_until === null
+              ? (d.muted_until as string | null)
+              : prev.muted_until,
+          is_paused: typeof d.is_paused === 'boolean' ? d.is_paused : prev.is_paused,
+          paused_until:
+            typeof d.paused_until === 'string' || d.paused_until === null
+              ? (d.paused_until as string | null)
+              : prev.paused_until,
+        }));
+        return;
+      }
+
       if (msg.type === 'device.revoked') {
-        onLogout('Esta caja fue revocada por el dueño.');
+        setRevokedNotice('Tu acceso fue retirado por el dueño.');
         return;
       }
 
@@ -147,6 +200,7 @@ export function WorkerCajaView({
         if (seenIdsRef.current.has(id)) return;
         seenIdsRef.current.add(id);
 
+        const isRemoteMuted = Boolean(d.muted);
         const incoming: WorkerPaymentItem = {
           id,
           provider: String(d.provider || 'yape'),
@@ -159,24 +213,27 @@ export function WorkerCajaView({
           is_grouped_summary: Boolean(
             d.is_grouped_summary ?? msg.type === 'payment.grouped_summary',
           ),
+          muted: isRemoteMuted,
         };
 
         setPayments((prev) => [incoming, ...prev]);
-        if (browserVoiceOn) {
+        setFreshId(id);
+
+        if (!localMuted && !isRemoteMuted && !ownerMuted && !ownerPaused) {
           playBrowserChime();
           speakPaymentSafely(incoming);
         }
       }
     },
-    [browserVoiceOn, onLogout],
+    [localMuted, ownerMuted, ownerPaused],
   );
 
   const wsStatus = useRealtimeSocket({
     baseUrl: apiUrl,
     token: session.access_token,
-    enabled: true,
+    enabled: !revokedNotice,
     onMessage: handleWsMessage,
-    onRevoked: (reason) => onLogout(reason),
+    onRevoked: () => setRevokedNotice('Tu acceso fue retirado por el dueño.'),
   });
 
   const latest = payments[0] ?? null;
@@ -185,98 +242,183 @@ export function WorkerCajaView({
     <div className="app-shell">
       <header className="topbar">
         <div className="brand">
-          <div className="brand-logo">Y/P</div>
+          <img src="/pagoalert-mark.svg" alt="PagoAlert" className="brand-mark-img" />
           <div>
-            <div className="brand-title">{session.business_name} — Vista Caja</div>
-            <div className="brand-sub">
-              WebSocket:{' '}
-              {wsStatus === 'connected'
-                ? '🟢 En vivo'
-                : wsStatus === 'reconnecting' || wsStatus === 'connecting'
-                  ? '🟡 Conectando...'
-                  : '🔴 Desconectado'}
+            <div className="brand-title">
+              {session.business_name}
+              {deviceState.alias ? ` · ${deviceState.alias}` : ' · Vista Caja'}
             </div>
+            <div className="brand-sub">Mostrador en tiempo real</div>
           </div>
         </div>
 
         <div className="auth-bar">
+          <span
+            className={`pa-live-pill ${
+              revokedNotice
+                ? 'is-offline'
+                : wsStatus === 'connected'
+                  ? 'is-live'
+                  : 'is-reconnecting'
+            }`}
+          >
+            <span className="pa-live-dot" />
+            {revokedNotice
+              ? 'Acceso retirado'
+              : wsStatus === 'connected'
+                ? 'En vivo'
+                : 'Reconectando en vivo...'}
+          </span>
+
           <button
             type="button"
-            className={`btn btn-sm btn-dark-ghost ${browserVoiceOn ? 'active' : ''}`}
-            onClick={() => {
-              const next = !browserVoiceOn;
-              setBrowserVoiceOn(next);
-              if (next) playBrowserChime();
-            }}
+            className={`btn btn-sm ${localMuted ? 'btn-warn-outline' : 'btn-secondary'}`}
+            onClick={() => setLocalMuted((v) => !v)}
+            disabled={Boolean(revokedNotice)}
           >
-            {browserVoiceOn ? '🔊 Voz Web ON' : '🔇 Voz Web OFF'}
+            {localMuted ? <VolumeX size={16} /> : <Volume2 size={16} />}
+            {localMuted ? 'Activar audio' : 'Silenciar audio'}
           </button>
+
           <button
             type="button"
             className="btn btn-sm btn-secondary"
             onClick={() => {
               playBrowserChime();
-              if (latest) speakPaymentSafely(latest);
+              speakTextSafely('Prueba de sonido de PagoAlert. Tus cobros se escucharán así.');
             }}
+            disabled={Boolean(revokedNotice)}
           >
             Probar sonido
           </button>
-          <button type="button" className="btn btn-sm btn-secondary" onClick={() => void loadToday()}>
-            ↻ Actualizar
-          </button>
-          <button type="button" className="btn btn-sm btn-danger" onClick={() => onLogout()}>
-            Salir de Caja
+
+          {latest && (
+            <button
+              type="button"
+              className="btn btn-sm btn-secondary"
+              onClick={() => {
+                playBrowserChime();
+                speakPaymentSafely(latest);
+              }}
+              disabled={Boolean(revokedNotice)}
+            >
+              <RotateCcw size={15} />
+              Repetir último
+            </button>
+          )}
+
+          <button type="button" className="btn btn-sm btn-secondary" onClick={() => onLogout()}>
+            <LogOut size={15} />
+            Salir
           </button>
         </div>
       </header>
 
       <main className="main-content">
-        {ownerStatus.state === 'offline' && (
+        {revokedNotice && (
           <div className="alert alert-error">
-            <strong>
-              {ownerStatus.nlsConnected
-                ? 'Celular del dueño sin señal:'
-                : 'Listener de notificaciones caído en celular del dueño:'}
-            </strong>{' '}
-            Pedir captura de Yape/Plin al cliente hasta que vuelva la conexión.
-          </div>
-        )}
-        {ownerStatus.state === 'verifying' && (
-          <div className="alert alert-info">
-            <span>Verificando señal del celular del dueño...</span>
+            <div className="alert-inner">
+              <BellOff size={18} />
+              <strong>{revokedNotice}</strong>
+            </div>
+            <button type="button" className="btn btn-sm btn-danger" onClick={() => onLogout()}>
+              Volver al inicio
+            </button>
           </div>
         )}
 
-        {subAlert && (
-          <div className="alert alert-error">
-            <strong>Aviso de Suscripción:</strong> {subAlert}
+        {!revokedNotice && ownerPaused && (
+          <div className="alert alert-paused">
+            <div className="alert-inner">
+              <PauseCircle size={18} />
+              <strong>Pausado por el dueño — no recibirás nuevas alertas</strong>
+            </div>
           </div>
         )}
 
+        {!revokedNotice && !ownerPaused && ownerMuted && (
+          <div className="alert alert-warning">
+            <div className="alert-inner">
+              <VolumeX size={18} />
+              <strong>Silenciado por el dueño (solo visual)</strong> — ves los cobros en pantalla
+              sin voz ni avisos.
+            </div>
+          </div>
+        )}
+
+        {!revokedNotice && localMuted && !ownerMuted && !ownerPaused && (
+          <div className="alert alert-warning">
+            <div className="alert-inner">
+              <VolumeX size={18} />
+              <strong>Audio silenciado en este equipo</strong> — toca &quot;Activar audio&quot; para
+              volver a escuchar.
+            </div>
+          </div>
+        )}
+
+        {!revokedNotice && ownerStatus.state === 'offline' && (
+          <div className="alert alert-error">
+            <div className="alert-inner">
+              <WifiOff size={18} />
+              <div>
+                <strong>
+                  {ownerStatus.nlsConnected
+                    ? 'Celular del dueño sin señal'
+                    : 'Lectura de notificaciones detenida en el celular del dueño'}
+                </strong>{' '}
+                — Pide captura de Yape o Plin al cliente hasta que vuelva la conexión.
+              </div>
+            </div>
+          </div>
+        )}
+
+        {subAlert && <div className="alert alert-error">{subAlert}</div>}
         {error && <div className="alert alert-error">{error}</div>}
 
-        <div className="worker-hero-card">
-          <div className="worker-hero-label">Último pago recibido</div>
-          {latest ? (
+        <div
+          className={`worker-hero-card ${latest && freshId === latest.id ? 'is-fresh' : ''}`}
+          aria-live="polite"
+        >
+          <div className="panel-card-header" style={{ width: '100%' }}>
+            <span className="worker-hero-label">Último pago recibido</span>
+            <button
+              type="button"
+              className="btn btn-sm btn-secondary"
+              onClick={() => void loadToday()}
+              disabled={loading || Boolean(revokedNotice)}
+            >
+              <RefreshCw size={15} />
+              Actualizar
+            </button>
+          </div>
+
+          {loading && !latest ? (
+            <div className="form-stack" style={{ width: '100%' }}>
+              <div className="pa-skeleton" style={{ height: 52, width: '42%' }} />
+              <div className="pa-skeleton" style={{ height: 22, width: '60%' }} />
+            </div>
+          ) : latest ? (
             <>
-              <div className="worker-hero-amount">
+              <div className="worker-hero-amount pa-tnum">
                 {formatMoneyCents(latest.amount_cents, latest.currency)}
               </div>
               <div className="worker-hero-meta">
-                <span className="pill-provider">{formatProviderLabel(latest.provider)}</span>
+                <span className={`pill-provider ${getProviderPillClass(latest.provider)}`}>
+                  {formatProviderLabel(latest.provider)}
+                </span>
                 <strong>{latest.sender_name}</strong>
-                <span className="muted">· {formatRelativeTime(latest.occurred_at_ms)}</span>
+                <span className="pa-muted">· {formatRelativeTime(latest.occurred_at_ms)}</span>
               </div>
               {latest.security_code && (
                 <div className="sec-code-pill">
-                  Código seguridad (solo pantalla):{' '}
+                  Código de seguridad (solo visual):{' '}
                   <strong className="mono">{latest.security_code}</strong>
                 </div>
               )}
             </>
           ) : (
-            <div className="muted" style={{ padding: '12px 0' }}>
-              {loading ? 'Cargando cobros de hoy...' : 'Esperando el primer cobro de hoy...'}
+            <div className="pa-muted" style={{ padding: '12px 0' }}>
+              Aún no hay cobros hoy. Cuando llegue un Yape o Plin aparecerá aquí al instante.
             </div>
           )}
         </div>
@@ -284,7 +426,7 @@ export function WorkerCajaView({
         <div className="panel-card">
           <div className="panel-card-header">
             <h2>Cobros de hoy ({payments.length})</h2>
-            <span className="muted">Vista de caja (sin totales financieros)</span>
+            <span className="pa-muted">Lista de mostrador</span>
           </div>
 
           <div className="table-wrap" style={{ boxShadow: 'none' }}>
@@ -292,34 +434,38 @@ export function WorkerCajaView({
               <thead>
                 <tr>
                   <th>Monto</th>
-                  <th>App</th>
+                  <th>Billetera</th>
                   <th>Pagador</th>
-                  <th>Cód. Seguridad</th>
+                  <th>Código (solo visual)</th>
                   <th>Hace</th>
                 </tr>
               </thead>
               <tbody>
                 {payments.map((p) => (
                   <tr key={p.id}>
-                    <td className="fw-bold">{formatMoneyCents(p.amount_cents, p.currency)}</td>
+                    <td className="fw-bold pa-tnum">
+                      {formatMoneyCents(p.amount_cents, p.currency)}
+                    </td>
                     <td>
-                      <span className="pill-provider">{formatProviderLabel(p.provider)}</span>
+                      <span className={`pill-provider ${getProviderPillClass(p.provider)}`}>
+                        {formatProviderLabel(p.provider)}
+                      </span>
                     </td>
                     <td>{p.sender_name}</td>
                     <td className="mono">
                       {p.security_code ? (
                         <span className="sec-code-badge">{p.security_code}</span>
                       ) : (
-                        <span className="muted">—</span>
+                        <span className="pa-muted">—</span>
                       )}
                     </td>
-                    <td className="muted">{formatRelativeTime(p.occurred_at_ms)}</td>
+                    <td className="pa-muted">{formatRelativeTime(p.occurred_at_ms)}</td>
                   </tr>
                 ))}
                 {payments.length === 0 && (
                   <tr>
-                    <td colSpan={5} className="text-center muted">
-                      Sin cobros registrados hoy todavía.
+                    <td colSpan={5} className="text-center pa-muted">
+                      Aún no hay cobros hoy.
                     </td>
                   </tr>
                 )}

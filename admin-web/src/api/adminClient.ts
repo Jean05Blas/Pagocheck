@@ -1,23 +1,29 @@
+import { getFallbackEnvFirebaseConfig } from '../lib/firebase';
 import type {
+  AdminFirebaseLoginResponse,
   AdminTenantItem,
-  AdminUnlockResponse,
   AuditLogItem,
   AuditLogsResponse,
   CreateRegexRulePayload,
   CreateTenantPayload,
   DeviceItem,
   OverviewResponse,
+  OwnerFirebaseLoginPayload,
+  OwnerFirebaseLoginResponse,
+  OwnerFirebaseRegisterPayload,
+  OwnerSessionResponse,
   OwnerSummaryResponse,
-  OwnerWebLoginPayload,
-  OwnerWebLoginResponse,
   PairingCodeResponse,
+  PatchDevicePayload,
   PatchSettingsPayload,
+  PublicConfigResponse,
   RegexRuleItem,
   RegexRulesListResponse,
   TenantSettings,
   TestRegexPayload,
   TestRegexResponse,
   UpdateSubscriptionPayload,
+  WorkerDeviceState,
   WorkerPairPayload,
   WorkerPairResponse,
   WorkerPaymentItem,
@@ -47,6 +53,11 @@ export function normalizeBaseUrl(rawUrl: string): string {
   return trimmed.replace(/\/+$/, '');
 }
 
+export function getApiBaseUrl(): string {
+  const envUrl = import.meta.env.VITE_API_URL;
+  return typeof envUrl === 'string' && envUrl.trim() ? normalizeBaseUrl(envUrl) : '';
+}
+
 export function buildRealtimeWsUrl(rawBaseUrl: string, token: string): string {
   const base = normalizeBaseUrl(rawBaseUrl);
   const encoded = encodeURIComponent(token);
@@ -56,6 +67,18 @@ export function buildRealtimeWsUrl(rawBaseUrl: string, token: string): string {
   }
   const wsBase = base.replace(/^https:/i, 'wss:').replace(/^http:/i, 'ws:');
   return `${wsBase}/v1/realtime?token=${encoded}`;
+}
+
+function humanizeHttpError(status: number, serverMsg: string | null): string {
+  if (serverMsg && !/\b(JWT|NLS|HMAC|RE2|ADB|TTL|409|401|403|429)\b/i.test(serverMsg)) {
+    return serverMsg;
+  }
+  if (status === 401) return 'Tu sesión venció. Vuelve a ingresar.';
+  if (status === 403) return 'No tienes permiso para realizar esta acción.';
+  if (status === 409) return serverMsg || 'Este dato ya está registrado. Intenta iniciar sesión.';
+  if (status === 429) return 'Demasiados intentos seguidos. Espera unos minutos.';
+  if (status >= 500) return 'Tuvimos un problema en el servidor. Intenta nuevamente en unos segundos.';
+  return serverMsg || 'No pudimos completar la operación.';
 }
 
 async function requestJson<T>(
@@ -89,11 +112,9 @@ async function requestJson<T>(
       ...init,
       headers,
     });
-  } catch (err) {
+  } catch {
     throw new ApiError(
-      err instanceof Error
-        ? `No se pudo conectar al servidor (${err.message})`
-        : 'No se pudo conectar al backend',
+      'No pudimos conectar. Revisa tu conexión a internet e intenta otra vez.',
       0,
     );
   }
@@ -106,32 +127,68 @@ async function requestJson<T>(
     const serverMsg =
       body && typeof body === 'object'
         ? (body as { message?: string; error?: string }).message ||
-          (body as { error?: string }).error
+          (body as { error?: string }).error ||
+          null
         : typeof body === 'string' && body
           ? body
           : null;
 
-    throw new ApiError(serverMsg || `Error HTTP ${res.status} en ${path}`, res.status, body);
+    throw new ApiError(humanizeHttpError(res.status, serverMsg), res.status, body);
   }
 
   return body as T;
 }
 
-// --- Health ---
+// --- Public Config ---
 
-export async function checkHealthReady(baseUrl: string): Promise<{ ok: boolean; status: string }> {
-  return requestJson<{ ok: boolean; status: string }>(baseUrl, '/health/ready');
+export async function fetchPublicConfig(baseUrl: string): Promise<PublicConfigResponse> {
+  try {
+    const res = await requestJson<PublicConfigResponse>(baseUrl, '/v1/public-config');
+    return {
+      brand: res.brand || 'PagoAlert',
+      invite_code_required: Boolean(res.invite_code_required),
+      firebase: res.firebase ?? getFallbackEnvFirebaseConfig(),
+      terms_version: res.terms_version || '2026-12-v1',
+    };
+  } catch {
+    return {
+      brand: 'PagoAlert',
+      invite_code_required: false,
+      firebase: getFallbackEnvFirebaseConfig(),
+      terms_version: '2026-12-v1',
+    };
+  }
 }
 
 // --- Auth ---
 
-export async function ownerWebLogin(
+export async function ownerFirebaseLogin(
   baseUrl: string,
-  payload: OwnerWebLoginPayload,
-): Promise<OwnerWebLoginResponse> {
-  return requestJson<OwnerWebLoginResponse>(baseUrl, '/v1/auth/owner/web-login', {
+  payload: OwnerFirebaseLoginPayload,
+): Promise<OwnerFirebaseLoginResponse> {
+  return requestJson<OwnerFirebaseLoginResponse>(baseUrl, '/v1/auth/owner/firebase-login', {
     method: 'POST',
     body: JSON.stringify(payload),
+  });
+}
+
+export async function ownerFirebaseRegister(
+  baseUrl: string,
+  payload: OwnerFirebaseRegisterPayload,
+): Promise<OwnerSessionResponse> {
+  return requestJson<OwnerSessionResponse>(baseUrl, '/v1/auth/owner/firebase-register', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function adminFirebaseLogin(
+  baseUrl: string,
+  idToken: string,
+): Promise<AdminFirebaseLoginResponse> {
+  return requestJson<AdminFirebaseLoginResponse>(baseUrl, '/v1/auth/admin/firebase-login', {
+    method: 'POST',
+    body: JSON.stringify({ id_token: idToken }),
   });
 }
 
@@ -146,22 +203,6 @@ export async function refreshAuthToken(
       method: 'POST',
       body: JSON.stringify({ refresh_token: refreshToken }),
     },
-  );
-}
-
-export async function unlockAdminAccess(
-  baseUrl: string,
-  bearerToken: string,
-  adminKey: string,
-): Promise<AdminUnlockResponse> {
-  return requestJson<AdminUnlockResponse>(
-    baseUrl,
-    '/v1/auth/admin/unlock',
-    {
-      method: 'POST',
-      body: JSON.stringify({ admin_key: adminKey }),
-    },
-    { bearerToken },
   );
 }
 
@@ -219,6 +260,27 @@ export async function fetchDevices(
   return requestJson<{ devices: DeviceItem[] }>(baseUrl, '/v1/devices', {}, { bearerToken });
 }
 
+export async function patchDeviceControl(
+  baseUrl: string,
+  bearerToken: string,
+  deviceId: string,
+  payload: PatchDevicePayload,
+  pin?: string,
+): Promise<{ device: DeviceItem }> {
+  return requestJson<{ device: DeviceItem }>(
+    baseUrl,
+    `/v1/devices/${encodeURIComponent(deviceId)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    },
+    {
+      bearerToken,
+      ...(pin ? { extraHeaders: { 'X-Owner-Pin': pin } } : {}),
+    },
+  );
+}
+
 export async function createPairingCode(
   baseUrl: string,
   bearerToken: string,
@@ -260,8 +322,8 @@ export async function fetchWorkerTodayPayments(
   baseUrl: string,
   bearerToken: string,
   sinceTs = 0,
-): Promise<{ items: WorkerPaymentItem[] }> {
-  return requestJson<{ items: WorkerPaymentItem[] }>(
+): Promise<{ items: WorkerPaymentItem[]; device_state?: WorkerDeviceState }> {
+  return requestJson<{ items: WorkerPaymentItem[]; device_state?: WorkerDeviceState }>(
     baseUrl,
     `/v1/payments/today?since_ts=${encodeURIComponent(String(sinceTs))}`,
     {},
@@ -285,7 +347,9 @@ export async function fetchOverview(config: AdminClientConfig): Promise<Overview
     total_tenants: tenants.length,
     online_count: tenants.filter((t) => t.heartbeat?.status === 'online').length,
     verifying_count: tenants.filter((t) => t.heartbeat?.status === 'verifying').length,
-    offline_count: tenants.filter((t) => !t.heartbeat || t.heartbeat.status === 'offline' || t.heartbeat.status === 'unknown').length,
+    offline_count: tenants.filter(
+      (t) => !t.heartbeat || t.heartbeat.status === 'offline' || t.heartbeat.status === 'unknown',
+    ).length,
     active_trials: tenants.filter((t) => t.subscription_status === 'trial').length,
     active_paid_count: tenants.filter((t) => t.subscription_status === 'active').length,
     past_due_count: tenants.filter((t) => t.subscription_status === 'past_due').length,

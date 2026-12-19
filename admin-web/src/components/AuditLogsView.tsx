@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { RefreshCw } from 'lucide-react';
 import type { AdminTenantItem, AuditLogItem } from '../types';
 import { formatDateTimeLima } from '../utils/format';
 
@@ -71,21 +72,19 @@ export function AuditLogsView({
     <section className="page-section">
       <div className="section-header">
         <div>
-          <h1>Auditoría y Logs del Sistema</h1>
-          <p className="muted">
-            Registro de cambios de estado de suscripción, revocaciones de dispositivos, publicación de regex y supresiones.
+          <h1>Logs de Auditoría</h1>
+          <p className="pa-muted">
+            Historial de cambios de plan, revocaciones, publicación de regex y eventos críticos del sistema.
           </p>
         </div>
         <button type="button" className="btn btn-secondary" onClick={onRefresh} disabled={loading}>
-          {loading ? 'Consultando...' : '↻ Refrescar logs'}
+          <RefreshCw size={16} />
+          {loading ? 'Consultando...' : 'Refrescar logs'}
         </button>
       </div>
 
       <div className="toolbar">
-        <select
-          value={selectedTenantId}
-          onChange={(e) => onChangeTenantId(e.target.value)}
-        >
+        <select value={selectedTenantId} onChange={(e) => onChangeTenantId(e.target.value)}>
           <option value="">Todos los negocios</option>
           {tenants.map((t) => (
             <option key={t.id} value={t.id}>
@@ -96,7 +95,7 @@ export function AuditLogsView({
 
         <input
           type="text"
-          placeholder="Filtrar acción (ej. subscription, regex_rule, revoked)"
+          placeholder="Filtrar acción (ej. subscription, regex, revoked)"
           value={selectedAction}
           onChange={(e) => onChangeAction(e.target.value)}
         />
@@ -150,7 +149,7 @@ export function AuditLogsView({
                         <div className="cell-sub mono">{log.tenant_id?.slice(0, 8)}…</div>
                       </>
                     ) : (
-                      <span className="muted">{log.tenant_id || 'Global / Sistema'}</span>
+                      <span className="pa-muted">{log.tenant_id || 'Global / Sistema'}</span>
                     )}
                   </td>
                   <td>
@@ -176,7 +175,7 @@ export function AuditLogsView({
                         )}
                       </div>
                     ) : (
-                      <span className="muted">—</span>
+                      <span className="pa-muted">—</span>
                     )}
                   </td>
                 </tr>
@@ -184,7 +183,7 @@ export function AuditLogsView({
             })}
             {visibleLogs.length === 0 && (
               <tr>
-                <td colSpan={6} className="text-center muted">
+                <td colSpan={6} className="text-center pa-muted">
                   No se encontraron registros de auditoría con los filtros seleccionados.
                 </td>
               </tr>
@@ -194,7 +193,7 @@ export function AuditLogsView({
       </div>
 
       <div className="pagination-bar">
-        <span className="muted">
+        <span className="pa-muted">
           Mostrando {visibleLogs.length} registros (offset {offset}
           {typeof total === 'number' ? ` de ${total}` : ''})
         </span>

@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { Plus, RefreshCw, Store } from 'lucide-react';
 import type {
   AdminTenantItem,
   HeartbeatState,
@@ -6,13 +7,14 @@ import type {
   SubscriptionStatus,
 } from '../types';
 import {
+  ADMIN_SUBSCRIPTION_LABELS,
   formatDateLima,
   formatMoneyCents,
   formatProviderLabel,
   formatRelativeTime,
   getDaysRemaining,
   getHeartbeatLabel,
-  SUBSCRIPTION_LABELS,
+  getProviderPillClass,
 } from '../utils/format';
 
 interface MonitorViewProps {
@@ -60,9 +62,9 @@ export function MonitorView({
     <section className="page-section">
       <div className="section-header">
         <div>
-          <h1>Monitor en Vivo — Piloto (15 Locales)</h1>
-          <p className="muted">
-            Estado de conexión del dueño (heartbeat), Listener de notificaciones y suscripciones en tiempo real.
+          <h1>Monitor de Locales</h1>
+          <p className="pa-muted">
+            Estado en vivo del celular principal del dueño, lectura de notificaciones y suscripciones.
           </p>
         </div>
         <div className="header-actions">
@@ -70,15 +72,17 @@ export function MonitorView({
             type="button"
             className={`btn btn-secondary ${autoRefresh ? 'btn-active-outline' : ''}`}
             onClick={onToggleAutoRefresh}
-            title="Refrescar automáticamente cada 15 segundos"
+            title="Actualizar automáticamente cada 15 segundos"
           >
             {autoRefresh ? '● Auto 15s ON' : '○ Auto 15s OFF'}
           </button>
           <button type="button" className="btn btn-secondary" onClick={onRefresh} disabled={loading}>
-            {loading ? 'Actualizando...' : '↻ Refrescar'}
+            <RefreshCw size={16} />
+            {loading ? 'Actualizando...' : 'Refrescar'}
           </button>
           <button type="button" className="btn btn-primary" onClick={onOpenCreateTenant}>
-            + Crear Negocio
+            <Plus size={16} />
+            Crear Negocio
           </button>
         </div>
       </div>
@@ -86,31 +90,29 @@ export function MonitorView({
       <div className="kpi-grid">
         <div className="kpi-card">
           <span className="kpi-label">Locales registrados</span>
-          <strong className="kpi-value">
-            {summary.total_tenants} <span className="kpi-sub">/ 15 meta</span>
-          </strong>
+          <strong className="kpi-value pa-tnum">{summary.total_tenants}</strong>
         </div>
         <div className="kpi-card kpi-green">
-          <span className="kpi-label">Online (0–90s)</span>
-          <strong className="kpi-value">{summary.online_count}</strong>
+          <span className="kpi-label">En línea (0–90s)</span>
+          <strong className="kpi-value pa-tnum">{summary.online_count}</strong>
         </div>
         <div className="kpi-card kpi-amber">
           <span className="kpi-label">Verificando (90–180s)</span>
-          <strong className="kpi-value">{summary.verifying_count}</strong>
+          <strong className="kpi-value pa-tnum">{summary.verifying_count}</strong>
         </div>
         <div className="kpi-card kpi-red">
           <span className="kpi-label">Sin señal / Listener caído</span>
-          <strong className="kpi-value">{summary.offline_count}</strong>
+          <strong className="kpi-value pa-tnum">{summary.offline_count}</strong>
         </div>
         <div className="kpi-card">
           <span className="kpi-label">Trials / Activos</span>
-          <strong className="kpi-value">
+          <strong className="kpi-value pa-tnum">
             {summary.active_trials + (summary.active_paid_count ?? 0)}
           </strong>
         </div>
         <div className="kpi-card kpi-warn">
           <span className="kpi-label">Morosos / Suspendidos</span>
-          <strong className="kpi-value">
+          <strong className="kpi-value pa-tnum">
             {summary.past_due_count + summary.suspended_count}
           </strong>
         </div>
@@ -127,7 +129,7 @@ export function MonitorView({
 
         <select value={hbFilter} onChange={(e) => setHbFilter(e.target.value as 'all' | HeartbeatState)}>
           <option value="all">Conexión: Todas</option>
-          <option value="online">🟢 Online</option>
+          <option value="online">🟢 En línea</option>
           <option value="verifying">🟡 Verificando</option>
           <option value="offline">🔴 Sin señal / Listener caído</option>
         </select>
@@ -164,9 +166,13 @@ export function MonitorView({
 
       {filtered.length === 0 ? (
         <div className="empty-state">
-          <p>No hay locales que coincidan con los filtros actuales.</p>
+          <div className="empty-state-icon">
+            <Store size={26} />
+          </div>
+          <p className="fw-bold">No hay locales que coincidan con los filtros actuales</p>
           <button type="button" className="btn btn-primary" onClick={onOpenCreateTenant}>
-            + Crear primer negocio
+            <Plus size={16} />
+            Crear negocio
           </button>
         </div>
       ) : viewMode === 'table' ? (
@@ -176,7 +182,7 @@ export function MonitorView({
               <tr>
                 <th>Negocio</th>
                 <th>Teléfono Dueño</th>
-                <th>Conexión Dueño (Heartbeat)</th>
+                <th>Conexión Dueño</th>
                 <th>Suscripción</th>
                 <th>Fecha Fin</th>
                 <th>Último Pago Recibido</th>
@@ -210,36 +216,35 @@ export function MonitorView({
                     </td>
                     <td>
                       <span className={`badge badge-sub-${t.subscription_status}`}>
-                        {SUBSCRIPTION_LABELS[t.subscription_status]}
+                        {ADMIN_SUBSCRIPTION_LABELS[t.subscription_status]}
                       </span>
                     </td>
                     <td>
                       <div className="cell-main">{formatDateLima(endIso)}</div>
                       {daysLeft !== null && (
                         <div className={`cell-sub ${daysLeft <= 2 ? 'text-danger' : ''}`}>
-                          {daysLeft >= 0 ? `${daysLeft} d restantes` : `vencido hace ${Math.abs(daysLeft)} d`}
+                          {daysLeft >= 0
+                            ? `${daysLeft} d restantes`
+                            : `vencido hace ${Math.abs(daysLeft)} d`}
                         </div>
                       )}
                     </td>
                     <td>
                       {t.last_payment ? (
                         <div>
-                          <div className="cell-main">
+                          <div className="cell-main pa-tnum">
                             {formatMoneyCents(t.last_payment.amount_cents, t.last_payment.currency)}{' '}
-                            <span className="pill-provider">
+                            <span className={`pill-provider ${getProviderPillClass(t.last_payment.provider)}`}>
                               {formatProviderLabel(t.last_payment.provider)}
                             </span>
                           </div>
                           <div className="cell-sub">
                             {t.last_payment.sender_name || 'Sin remitente'} ·{' '}
                             {formatRelativeTime(t.last_payment.occurred_at_ms)}
-                            {t.last_payment.status === 'suppressed_expired' && (
-                              <span className="tag-suppressed"> · suprimido</span>
-                            )}
                           </div>
                         </div>
                       ) : (
-                        <span className="muted">Sin pagos aún</span>
+                        <span className="pa-muted">Sin pagos aún</span>
                       )}
                     </td>
                     <td className="text-right">
@@ -268,19 +273,19 @@ export function MonitorView({
                 <div className="tenant-card-top">
                   <div>
                     <h3>{t.business_name}</h3>
-                    <p className="muted mono">{t.owner_phone}</p>
+                    <p className="pa-muted mono">{t.owner_phone}</p>
                   </div>
                   <span className={`badge badge-sub-${t.subscription_status}`}>
-                    {SUBSCRIPTION_LABELS[t.subscription_status]}
+                    {ADMIN_SUBSCRIPTION_LABELS[t.subscription_status]}
                   </span>
                 </div>
 
                 <div className="tenant-card-hb">
                   <span className={`traffic-dot dot-${hb.state}`} />
                   <strong>{hb.label}</strong>
-                  <span className="muted">· {hb.detail}</span>
+                  <span className="pa-muted">· {hb.detail}</span>
                   {t.heartbeat?.battery_pct != null && (
-                    <span className="muted">· 🔋 {t.heartbeat.battery_pct}%</span>
+                    <span className="pa-muted">· 🔋 {t.heartbeat.battery_pct}%</span>
                   )}
                 </div>
 
@@ -295,7 +300,7 @@ export function MonitorView({
                   <div>
                     <span className="info-label">Último cobro</span>
                     {t.last_payment ? (
-                      <div>
+                      <div className="pa-tnum">
                         <strong>
                           {formatMoneyCents(t.last_payment.amount_cents, t.last_payment.currency)}
                         </strong>{' '}
@@ -303,20 +308,18 @@ export function MonitorView({
                         {formatRelativeTime(t.last_payment.occurred_at_ms)}
                       </div>
                     ) : (
-                      <div className="muted">Sin pagos aún</div>
+                      <div className="pa-muted">Sin pagos aún</div>
                     )}
                   </div>
                 </div>
 
-                <div className="tenant-card-actions">
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-full"
-                    onClick={() => onSelectSubscription(t)}
-                  >
-                    Gestionar Suscripción / Cobro Manual
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-full"
+                  onClick={() => onSelectSubscription(t)}
+                >
+                  Gestionar Plan / Cobro Manual
+                </button>
               </article>
             );
           })}
