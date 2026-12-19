@@ -32,6 +32,7 @@ dependencies {
     implementation(project(":core:security"))
     implementation(project(":core:database"))
     implementation(project(":core:network"))
+    implementation(project(":core:ui"))
     implementation(project(":feature:onboarding"))
 
     implementation(libs.androidx.core.ktx)
@@ -45,6 +46,8 @@ dependencies {
 
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.work.runtime.ktx)
+    implementation(platform(libs.firebase.bom))
+    implementation(libs.firebase.auth)
     implementation(libs.hilt.android)
     implementation(libs.hilt.work)
     implementation(libs.hilt.navigation.compose)

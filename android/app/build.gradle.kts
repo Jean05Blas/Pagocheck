@@ -18,8 +18,8 @@ android {
         applicationId = "pe.yapealert.app"
         minSdk = 29
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0-pilot"
+        versionCode = 2
+        versionName = "2.0.0"
     }
 
     buildTypes {
@@ -51,6 +51,7 @@ dependencies {
     implementation(project(":core:security"))
     implementation(project(":core:database"))
     implementation(project(":core:network"))
+    implementation(project(":core:ui"))
     implementation(project(":feature:onboarding"))
     implementation(project(":feature:owner"))
     implementation(project(":feature:worker"))
@@ -63,6 +64,8 @@ dependencies {
     implementation(libs.androidx.compose.material3)
 
     implementation(libs.work.runtime.ktx)
+    implementation(platform(libs.firebase.bom))
+    implementation(libs.firebase.auth)
     implementation(libs.hilt.android)
     implementation(libs.hilt.work)
     implementation(libs.hilt.navigation.compose)

@@ -48,8 +48,8 @@ class SecureCredentialStore @Inject constructor(
     private val _serverUrlFlow = MutableStateFlow(DEFAULT_SERVER_URL)
     val serverUrlFlow: StateFlow<String> = _serverUrlFlow.asStateFlow()
 
-    @Volatile
-    private var ephemeralAdminToken: String? = null
+    private val _localWorkerMutedFlow = MutableStateFlow(false)
+    val localWorkerMutedFlow: StateFlow<Boolean> = _localWorkerMutedFlow.asStateFlow()
 
     fun init() {
         val saved = prefs.getString(KEY_SERVER_URL, null)?.trim()?.trimEnd('/')
@@ -59,6 +59,7 @@ class SecureCredentialStore @Inject constructor(
         _sessionFlow.value = readStoreContext()
         _settingsFlow.value = readTenantSettings()
         _serverUrlFlow.value = getServerUrl()
+        _localWorkerMutedFlow.value = prefs.getBoolean(KEY_LOCAL_WORKER_MUTED, false)
     }
 
     fun getServerUrl(): String {
@@ -72,11 +73,24 @@ class SecureCredentialStore @Inject constructor(
         _serverUrlFlow.value = normalized
     }
 
-    fun setEphemeralAdminToken(token: String?) {
-        ephemeralAdminToken = token
+    fun getRememberedEmail(): String? = prefs.getString(KEY_REMEMBERED_EMAIL, null)
+
+    fun setRememberedEmail(email: String?) {
+        val editor = prefs.edit()
+        if (email.isNullOrBlank()) {
+            editor.remove(KEY_REMEMBERED_EMAIL)
+        } else {
+            editor.putString(KEY_REMEMBERED_EMAIL, email.trim())
+        }
+        editor.apply()
     }
 
-    fun getEphemeralAdminToken(): String? = ephemeralAdminToken
+    fun isLocalWorkerMuted(): Boolean = _localWorkerMutedFlow.value
+
+    fun setLocalWorkerMuted(muted: Boolean) {
+        prefs.edit().putBoolean(KEY_LOCAL_WORKER_MUTED, muted).apply()
+        _localWorkerMutedFlow.value = muted
+    }
 
     fun saveOwnerSession(
         tenantId: String,
@@ -87,11 +101,9 @@ class SecureCredentialStore @Inject constructor(
         accessToken: String,
         refreshToken: String,
         deviceSecret: String,
-        ownerPin: String
+        ownerPin: String? = null
     ) {
-        val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
-        val pinHash = hashPin(ownerPin, salt)
-        prefs.edit()
+        val editor = prefs.edit()
             .putString(KEY_TENANT_ID, tenantId)
             .putString(KEY_BRANCH_ID, branchId)
             .putString(KEY_REGISTER_ID, registerId)
@@ -101,9 +113,18 @@ class SecureCredentialStore @Inject constructor(
             .putString(KEY_ACCESS_TOKEN, accessToken)
             .putString(KEY_REFRESH_TOKEN, refreshToken)
             .putString(KEY_DEVICE_SECRET, deviceSecret)
-            .putString(KEY_PIN_SALT, salt.joinToString("") { "%02x".format(it) })
-            .putString(KEY_PIN_HASH, pinHash)
-            .apply()
+
+        if (!ownerPin.isNullOrBlank()) {
+            val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
+            val pinHash = hashPin(ownerPin, salt)
+            editor
+                .putString(KEY_PIN_SALT, salt.joinToString("") { "%02x".format(it) })
+                .putString(KEY_PIN_HASH, pinHash)
+        } else {
+            editor.remove(KEY_PIN_SALT).remove(KEY_PIN_HASH)
+        }
+
+        editor.apply()
         _sessionFlow.value = readStoreContext()
     }
 
@@ -154,6 +175,10 @@ class SecureCredentialStore @Inject constructor(
     fun getDeviceId(): String? = prefs.getString(KEY_DEVICE_ID, null)
     fun getStoreContext(): StoreContext? = _sessionFlow.value ?: readStoreContext()
 
+    fun hasLocalPin(): Boolean =
+        !prefs.getString(KEY_PIN_HASH, null).isNullOrBlank() &&
+            !prefs.getString(KEY_PIN_SALT, null).isNullOrBlank()
+
     fun verifyLocalPin(candidatePin: String): Boolean {
         val storedHash = prefs.getString(KEY_PIN_HASH, null) ?: return false
         val saltHex = prefs.getString(KEY_PIN_SALT, null) ?: return false
@@ -169,10 +194,15 @@ class SecureCredentialStore @Inject constructor(
 
     fun clearSession() {
         val preservedUrl = getServerUrl()
-        prefs.edit().clear().putString(KEY_SERVER_URL, preservedUrl).apply()
-        ephemeralAdminToken = null
+        val preservedEmail = getRememberedEmail()
+        val editor = prefs.edit().clear().putString(KEY_SERVER_URL, preservedUrl)
+        if (!preservedEmail.isNullOrBlank()) {
+            editor.putString(KEY_REMEMBERED_EMAIL, preservedEmail)
+        }
+        editor.apply()
         _sessionFlow.value = null
         _settingsFlow.value = TenantSettings()
+        _localWorkerMutedFlow.value = false
     }
 
     private fun normalizeServerUrl(raw: String): String {
@@ -213,6 +243,8 @@ class SecureCredentialStore @Inject constructor(
             get() = BuildConfig.DEFAULT_SERVER_URL.trim().trimEnd('/')
         const val PREFS_NAME = "yape_alert_secure_prefs"
         const val KEY_SERVER_URL = "server_url"
+        const val KEY_REMEMBERED_EMAIL = "remembered_email"
+        const val KEY_LOCAL_WORKER_MUTED = "local_worker_muted"
         const val KEY_TENANT_ID = "tenant_id"
         const val KEY_BRANCH_ID = "branch_id"
         const val KEY_REGISTER_ID = "register_id"

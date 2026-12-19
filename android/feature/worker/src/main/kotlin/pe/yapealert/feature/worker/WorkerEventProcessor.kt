@@ -11,10 +11,32 @@ import pe.yapealert.core.domain.model.PaymentEvent
 import pe.yapealert.core.domain.model.PaymentProvider
 import pe.yapealert.core.domain.model.RealtimeEvent
 import pe.yapealert.core.domain.model.SubscriptionStatus
+import pe.yapealert.core.network.dto.WorkerDeviceStateDto
 import pe.yapealert.core.security.SecureCredentialStore
+import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
+
+data class WorkerRemoteControlState(
+    val alias: String? = null,
+    val isMuted: Boolean = false,
+    val mutedUntil: String? = null,
+    val isPaused: Boolean = false,
+    val pausedUntil: String? = null
+) {
+    fun effectivelyMuted(nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (isMuted) return true
+        val until = mutedUntil ?: return false
+        return runCatching { Instant.parse(until).toEpochMilli() > nowMs }.getOrDefault(false)
+    }
+
+    fun effectivelyPaused(nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (isPaused) return true
+        val until = pausedUntil ?: return false
+        return runCatching { Instant.parse(until).toEpochMilli() > nowMs }.getOrDefault(false)
+    }
+}
 
 @Singleton
 class WorkerEventProcessor @Inject constructor(
@@ -28,6 +50,9 @@ class WorkerEventProcessor @Inject constructor(
 
     private val _subscriptionStatus = MutableStateFlow(SubscriptionStatus.ACTIVE)
     val subscriptionStatus: StateFlow<SubscriptionStatus> = _subscriptionStatus.asStateFlow()
+
+    private val _remoteControl = MutableStateFlow(WorkerRemoteControlState())
+    val remoteControl: StateFlow<WorkerRemoteControlState> = _remoteControl.asStateFlow()
 
     private val _revoked = MutableStateFlow(false)
     val revoked: StateFlow<Boolean> = _revoked.asStateFlow()
@@ -48,7 +73,14 @@ class WorkerEventProcessor @Inject constructor(
                 val firstSeen = deduplicator.shouldAnnounce(event.eventId)
                 if (firstSeen) {
                     receivedPaymentDao.upsert(p.toEntity())
-                    audioEngine.announcePayment(p)
+                    val control = _remoteControl.value
+                    val silenceTts = event.muted ||
+                        control.effectivelyMuted() ||
+                        control.effectivelyPaused() ||
+                        credentialStore.isLocalWorkerMuted()
+                    if (!silenceTts) {
+                        audioEngine.announcePayment(p)
+                    }
                 }
             }
             is RealtimeEvent.PaymentGroupedSummary -> {
@@ -63,7 +95,13 @@ class WorkerEventProcessor @Inject constructor(
                         isGroupedSummary = true
                     )
                     receivedPaymentDao.upsert(synthetic.toEntity())
-                    audioEngine.announcePayment(synthetic)
+                    val control = _remoteControl.value
+                    val silenceTts = control.effectivelyMuted() ||
+                        control.effectivelyPaused() ||
+                        credentialStore.isLocalWorkerMuted()
+                    if (!silenceTts) {
+                        audioEngine.announcePayment(synthetic)
+                    }
                 }
             }
             is RealtimeEvent.OwnerStatusChanged -> {
@@ -73,8 +111,22 @@ class WorkerEventProcessor @Inject constructor(
                 val previous = _subscriptionStatus.value
                 _subscriptionStatus.value = event.status
                 if (event.status == SubscriptionStatus.SUSPENDED && previous != SubscriptionStatus.SUSPENDED) {
-                    audioEngine.announceSystemNotice(
-                        "Servicio pausado por suscripción vencida. Revisar Yape o Plin manualmente."
+                    if (!credentialStore.isLocalWorkerMuted() && !_remoteControl.value.effectivelyMuted()) {
+                        audioEngine.announceSystemNotice(
+                            "Servicio en pausa por renovación pendiente. Revisar Yape o Plin manualmente."
+                        )
+                    }
+                }
+            }
+            is RealtimeEvent.DeviceSettingsChanged -> {
+                val myDeviceId = credentialStore.getDeviceId()
+                if (event.deviceId.isBlank() || event.deviceId == myDeviceId) {
+                    _remoteControl.value = WorkerRemoteControlState(
+                        alias = event.alias,
+                        isMuted = event.isMuted,
+                        mutedUntil = event.mutedUntil,
+                        isPaused = event.isPaused,
+                        pausedUntil = event.pausedUntil
                     )
                 }
             }
@@ -87,12 +139,22 @@ class WorkerEventProcessor @Inject constructor(
         }
     }
 
+    fun applyRemoteDeviceState(state: WorkerDeviceStateDto?) {
+        state ?: return
+        _remoteControl.value = WorkerRemoteControlState(
+            alias = state.alias,
+            isMuted = state.isMuted,
+            mutedUntil = state.mutedUntil,
+            isPaused = state.isPaused,
+            pausedUntil = state.pausedUntil
+        )
+    }
+
     suspend fun syncVisualPayments(items: List<PaymentEvent>) {
         items.forEach { p ->
             if (!p.securityCode.isNullOrBlank()) {
                 ephemeralCodes[p.id] = p.securityCode!! to System.currentTimeMillis()
             }
-            // Mark in dedup table so a delayed FCM message for an already synced item does not replay.
             deduplicator.shouldAnnounce(p.id)
         }
         receivedPaymentDao.upsertAll(items.map { it.toEntity() })
@@ -108,6 +170,10 @@ class WorkerEventProcessor @Inject constructor(
         receivedPaymentDao.clearAll()
         ephemeralCodes.clear()
         credentialStore.clearSession()
+    }
+
+    fun resetRevokedFlag() {
+        _revoked.value = false
     }
 
     private fun pruneExpiredCodes() {

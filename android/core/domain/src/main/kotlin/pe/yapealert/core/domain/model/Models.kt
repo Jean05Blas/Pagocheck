@@ -162,7 +162,8 @@ sealed interface RealtimeEvent {
     data class PaymentNew(
         override val eventId: String,
         override val emittedAtMs: Long?,
-        val payment: PaymentEvent
+        val payment: PaymentEvent,
+        val muted: Boolean = false
     ) : RealtimeEvent
 
     data class PaymentGroupedSummary(
@@ -184,6 +185,17 @@ sealed interface RealtimeEvent {
         override val emittedAtMs: Long? = null,
         val status: SubscriptionStatus,
         val message: String? = null
+    ) : RealtimeEvent
+
+    data class DeviceSettingsChanged(
+        override val eventId: String? = null,
+        override val emittedAtMs: Long? = null,
+        val deviceId: String,
+        val alias: String? = null,
+        val isMuted: Boolean = false,
+        val mutedUntil: String? = null,
+        val isPaused: Boolean = false,
+        val pausedUntil: String? = null
     ) : RealtimeEvent
 
     data class DeviceRevoked(

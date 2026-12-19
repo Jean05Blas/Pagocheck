@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
@@ -134,6 +135,7 @@ class RealtimeWebSocketClient @Inject constructor(
                 val senderName = d["sender_name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: "Cliente"
                 val securityCode = d["security_code"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
                 val occurredAtMs = d["occurred_at_ms"]?.jsonPrimitive?.longOrNull ?: System.currentTimeMillis()
+                val muted = d["muted"]?.jsonPrimitive?.booleanOrNull ?: false
                 RealtimeEvent.PaymentNew(
                     eventId = id,
                     emittedAtMs = frame.emittedAt,
@@ -145,7 +147,8 @@ class RealtimeWebSocketClient @Inject constructor(
                         securityCode = securityCode,
                         occurredAtMs = occurredAtMs,
                         isGroupedSummary = false
-                    )
+                    ),
+                    muted = muted
                 )
             }
             "payment.grouped_summary" -> {
@@ -180,6 +183,18 @@ class RealtimeWebSocketClient @Inject constructor(
                     emittedAtMs = frame.emittedAt,
                     status = status,
                     message = d["message"]?.jsonPrimitive?.contentOrNull
+                )
+            }
+            "device.settings" -> {
+                RealtimeEvent.DeviceSettingsChanged(
+                    eventId = frame.eventId,
+                    emittedAtMs = frame.emittedAt,
+                    deviceId = d["device_id"]?.jsonPrimitive?.contentOrNull ?: "",
+                    alias = d["alias"]?.jsonPrimitive?.contentOrNull,
+                    isMuted = d["is_muted"]?.jsonPrimitive?.booleanOrNull ?: false,
+                    mutedUntil = d["muted_until"]?.jsonPrimitive?.contentOrNull,
+                    isPaused = d["is_paused"]?.jsonPrimitive?.booleanOrNull ?: false,
+                    pausedUntil = d["paused_until"]?.jsonPrimitive?.contentOrNull
                 )
             }
             "device.revoked" -> {

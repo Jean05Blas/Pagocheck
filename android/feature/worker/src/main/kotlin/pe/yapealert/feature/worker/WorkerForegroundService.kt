@@ -102,6 +102,7 @@ class WorkerForegroundService : Service() {
 
     private suspend fun syncTodayVisualOnly() {
         apiClient.getTodayPayments(sinceTs = 0L).onSuccess { res ->
+            eventProcessor.applyRemoteDeviceState(res.deviceState)
             val mapped = res.items.map { item ->
                 PaymentEvent(
                     id = item.id,
@@ -147,7 +148,7 @@ class WorkerForegroundService : Service() {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val channel = NotificationChannel(
             CHANNEL_ID,
-            "Caja Voz YapeAlert",
+            "Caja Voz PagoAlert",
             NotificationManager.IMPORTANCE_LOW
         )
         nm.createNotificationChannel(channel)
@@ -156,7 +157,7 @@ class WorkerForegroundService : Service() {
     private fun buildNotification(text: String): Notification {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_lock_silent_mode_off)
-            .setContentTitle("YapeAlert — Caja Activa")
+            .setContentTitle("PagoAlert — Caja Activa")
             .setContentText(text)
             .setOngoing(true)
             .setSilent(true)

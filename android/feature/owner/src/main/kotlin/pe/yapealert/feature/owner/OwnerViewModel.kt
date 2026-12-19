@@ -3,30 +3,24 @@ package pe.yapealert.feature.owner
 import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.google.firebase.auth.FirebaseAuth
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import pe.yapealert.core.database.dao.PendingPaymentDao
 import pe.yapealert.core.database.entity.PendingPaymentEntity
+import pe.yapealert.core.domain.model.ActiveHoursConfig
 import pe.yapealert.core.domain.model.SubscriptionStatus
 import pe.yapealert.core.domain.model.TenantSettings
 import pe.yapealert.core.network.YapeAlertApiClient
 import pe.yapealert.core.network.dto.*
 import pe.yapealert.core.security.SecureCredentialStore
+import pe.yapealert.core.ui.FriendlyErrorMapper
 import pe.yapealert.feature.onboarding.OemHealthChecker
 import pe.yapealert.feature.onboarding.OwnerHealthSnapshot
 import java.time.Instant
 import javax.inject.Inject
-
-data class AdminPanelState(
-    val unlocked: Boolean = false,
-    val loading: Boolean = false,
-    val overview: AdminOverviewResponse = AdminOverviewResponse(),
-    val regexRules: AdminRegexListResponse = AdminRegexListResponse(),
-    val regexTestResult: AdminTestRegexResponse? = null,
-    val auditLogs: List<AdminAuditLogItemDto> = emptyList()
-)
 
 data class OwnerUiState(
     val businessName: String = "",
@@ -38,7 +32,6 @@ data class OwnerUiState(
     val recentLocalCaptures: List<PendingPaymentEntity> = emptyList(),
     val devices: List<DeviceInfoDto> = emptyList(),
     val pairingCode: PairingCodeResponse? = null,
-    val admin: AdminPanelState = AdminPanelState(),
     val serverUrl: String = "",
     val serverTestStatus: String? = null,
     val serverTestOk: Boolean? = null,
@@ -74,7 +67,7 @@ class OwnerViewModel @Inject constructor(
             }
         }
         viewModelScope.launch {
-            pendingPaymentDao.observeRecent(15).collect { list ->
+            pendingPaymentDao.observeRecent(20).collect { list ->
                 _uiState.update { it.copy(recentLocalCaptures = list) }
             }
         }
@@ -99,13 +92,14 @@ class OwnerViewModel @Inject constructor(
         viewModelScope.launch {
             apiClient.getOwnerSummary().onSuccess { sum ->
                 _uiState.update { it.copy(summary = sum) }
+                sum.settings?.let { credentialStore.saveTenantSettings(it) }
+            }
+            apiClient.getSettings().onSuccess { s ->
+                credentialStore.saveTenantSettings(s)
             }
             apiClient.listDevices().onSuccess { res ->
                 _uiState.update { it.copy(devices = res.devices) }
             }
-        }
-        if (_uiState.value.admin.unlocked) {
-            refreshAdminData()
         }
     }
 
@@ -113,15 +107,24 @@ class OwnerViewModel @Inject constructor(
         _uiState.update { it.copy(hideAmounts = !it.hideAmounts) }
     }
 
-    fun generatePairingCode(pin: String) {
-        if (!credentialStore.verifyLocalPin(pin)) {
-            _uiState.update { it.copy(error = "PIN incorrecto") }
-            return
+    private fun checkPinPrecondition(pin: String): Boolean {
+        if (pin.length != 4 || !pin.all { it.isDigit() }) {
+            _uiState.update { it.copy(error = "El PIN debe tener 4 dígitos.") }
+            return false
         }
+        if (credentialStore.hasLocalPin() && !credentialStore.verifyLocalPin(pin)) {
+            _uiState.update { it.copy(error = "PIN incorrecto.") }
+            return false
+        }
+        return true
+    }
+
+    fun generatePairingCode(pin: String) {
+        if (!checkPinPrecondition(pin)) return
         viewModelScope.launch {
             apiClient.createPairingCode(pin)
                 .onSuccess { res -> _uiState.update { it.copy(pairingCode = res, error = null) } }
-                .onFailure { err -> _uiState.update { it.copy(error = err.message) } }
+                .onFailure { err -> _uiState.update { it.copy(error = FriendlyErrorMapper.toSpanish(err.message)) } }
         }
     }
 
@@ -129,18 +132,79 @@ class OwnerViewModel @Inject constructor(
         _uiState.update { it.copy(pairingCode = null) }
     }
 
-    fun revokeWorker(deviceId: String, pin: String) {
-        if (!credentialStore.verifyLocalPin(pin)) {
-            _uiState.update { it.copy(error = "PIN incorrecto") }
-            return
+    fun updateWorkerAlias(deviceId: String, alias: String, pin: String) {
+        if (!checkPinPrecondition(pin)) return
+        viewModelScope.launch {
+            apiClient.updateDevice(deviceId, pin, UpdateDeviceRequest(alias = alias.trim()))
+                .onSuccess {
+                    _uiState.update { it.copy(infoBanner = "Nombre de caja actualizado.", error = null) }
+                    refreshAll()
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(error = FriendlyErrorMapper.toSpanish(err.message)) }
+                }
         }
+    }
+
+    fun toggleWorkerMuted(device: DeviceInfoDto, pin: String) {
+        if (!checkPinPrecondition(pin)) return
+        val nextMuted = !device.effectivelyMuted()
+        viewModelScope.launch {
+            apiClient.updateDevice(
+                device.id,
+                pin,
+                UpdateDeviceRequest(isMuted = nextMuted, mutedUntil = null)
+            )
+                .onSuccess {
+                    _uiState.update {
+                        it.copy(
+                            infoBanner = if (nextMuted) "Equipo silenciado (solo voz y avisos push)." else "Audio activado en el equipo.",
+                            error = null
+                        )
+                    }
+                    refreshAll()
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(error = FriendlyErrorMapper.toSpanish(err.message)) }
+                }
+        }
+    }
+
+    fun toggleWorkerPaused(device: DeviceInfoDto, pin: String) {
+        if (!checkPinPrecondition(pin)) return
+        val nextPaused = !device.effectivelyPaused()
+        viewModelScope.launch {
+            apiClient.updateDevice(
+                device.id,
+                pin,
+                UpdateDeviceRequest(isPaused = nextPaused, pausedUntil = null)
+            )
+                .onSuccess {
+                    _uiState.update {
+                        it.copy(
+                            infoBanner = if (nextPaused) "Equipo pausado: no recibirá nuevas alertas." else "Alertas reanudadas en el equipo.",
+                            error = null
+                        )
+                    }
+                    refreshAll()
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(error = FriendlyErrorMapper.toSpanish(err.message)) }
+                }
+        }
+    }
+
+    fun revokeWorker(deviceId: String, pin: String) {
+        if (!checkPinPrecondition(pin)) return
         viewModelScope.launch {
             apiClient.revokeDevice(deviceId, pin)
                 .onSuccess {
-                    _uiState.update { it.copy(infoBanner = "Trabajador revocado", error = null) }
+                    _uiState.update { it.copy(infoBanner = "Equipo desconectado del negocio.", error = null) }
                     refreshAll()
                 }
-                .onFailure { err -> _uiState.update { it.copy(error = err.message) } }
+                .onFailure { err ->
+                    _uiState.update { it.copy(error = FriendlyErrorMapper.toSpanish(err.message)) }
+                }
         }
     }
 
@@ -157,16 +221,13 @@ class OwnerViewModel @Inject constructor(
         saveSettings(current.copy(showSecurityCode = enabled), pin)
     }
 
-    fun toggleActiveHours(enabled: Boolean, pin: String) {
+    fun saveActiveHours(hours: ActiveHoursConfig, pin: String) {
         val current = _uiState.value.settings
-        saveSettings(current.copy(activeHours = current.activeHours.copy(enabled = enabled)), pin)
+        saveSettings(current.copy(activeHours = hours), pin)
     }
 
     private fun saveSettings(updated: TenantSettings, pin: String) {
-        if (!credentialStore.verifyLocalPin(pin)) {
-            _uiState.update { it.copy(error = "PIN incorrecto") }
-            return
-        }
+        if (!checkPinPrecondition(pin)) return
         viewModelScope.launch {
             val req = UpdateSettingsRequest(
                 pin = pin,
@@ -177,15 +238,19 @@ class OwnerViewModel @Inject constructor(
             apiClient.updateSettings(req)
                 .onSuccess {
                     credentialStore.saveTenantSettings(updated)
-                    _uiState.update { it.copy(infoBanner = "Configuración guardada", error = null) }
+                    _uiState.update { it.copy(infoBanner = "Configuración guardada.", error = null) }
                 }
                 .onFailure { err ->
-                    _uiState.update { it.copy(error = err.message ?: "Error guardando ajustes") }
+                    _uiState.update { it.copy(error = FriendlyErrorMapper.toSpanish(err.message)) }
                 }
         }
     }
 
-    // --- Remote Server Config ---
+    // --- Hidden 7-tap Technical Server Config ---
+
+    fun clearServerTestStatus() {
+        _uiState.update { it.copy(serverTestStatus = null, serverTestOk = null) }
+    }
 
     fun testServerConnection(url: String) {
         val trimmed = url.trim().trimEnd('/')
@@ -219,7 +284,7 @@ class OwnerViewModel @Inject constructor(
                         it.copy(
                             isTestingServer = false,
                             serverTestOk = false,
-                            serverTestStatus = "Error: ${err.message}"
+                            serverTestStatus = "Error: ${FriendlyErrorMapper.toSpanish(err.message)}"
                         )
                     }
                 }
@@ -230,115 +295,14 @@ class OwnerViewModel @Inject constructor(
         if (url.isNotBlank()) credentialStore.saveServerUrl(url)
     }
 
-    // --- Integrated Admin Operator Module ---
-
-    fun unlockAdmin(adminKey: String) {
-        if (adminKey.isBlank()) {
-            _uiState.update { it.copy(error = "Ingresa la Admin Key") }
-            return
-        }
-        viewModelScope.launch {
-            _uiState.update { it.copy(admin = it.admin.copy(loading = true)) }
-            apiClient.unlockAdmin(adminKey.trim())
-                .onSuccess { res ->
-                    credentialStore.setEphemeralAdminToken(res.adminToken)
-                    _uiState.update {
-                        it.copy(
-                            admin = it.admin.copy(unlocked = true, loading = false),
-                            infoBanner = "Modo Admin habilitado",
-                            error = null
-                        )
-                    }
-                    refreshAdminData()
-                }
-                .onFailure { err ->
-                    _uiState.update {
-                        it.copy(
-                            admin = it.admin.copy(loading = false),
-                            error = err.message ?: "Admin Key inválida"
-                        )
-                    }
-                }
-        }
-    }
-
-    fun lockAdmin() {
-        credentialStore.setEphemeralAdminToken(null)
-        _uiState.update { it.copy(admin = AdminPanelState()) }
-    }
-
-    fun refreshAdminData() {
-        val token = credentialStore.getEphemeralAdminToken() ?: return
-        viewModelScope.launch {
-            _uiState.update { it.copy(admin = it.admin.copy(loading = true)) }
-            apiClient.getAdminOverview(token).onSuccess { ov ->
-                _uiState.update { it.copy(admin = it.admin.copy(overview = ov)) }
-            }
-            apiClient.listAdminRegexRules(token).onSuccess { rx ->
-                _uiState.update { it.copy(admin = it.admin.copy(regexRules = rx)) }
-            }
-            apiClient.getAdminAuditLogs(token, limit = 40).onSuccess { logs ->
-                _uiState.update { it.copy(admin = it.admin.copy(auditLogs = logs.items)) }
-            }
-            _uiState.update { it.copy(admin = it.admin.copy(loading = false)) }
-        }
-    }
-
-    fun updateSubscription(tenantId: String, action: String, days: Int, paymentRef: String) {
-        val token = credentialStore.getEphemeralAdminToken() ?: return
-        viewModelScope.launch {
-            val req = AdminSubscriptionRequest(
-                action = action,
-                days = days,
-                paymentRef = paymentRef.trim().takeIf { it.isNotBlank() }
-            )
-            apiClient.updateAdminSubscription(token, tenantId, req)
-                .onSuccess {
-                    _uiState.update { it.copy(infoBanner = "Suscripción actualizada ($action)") }
-                    refreshAdminData()
-                }
-                .onFailure { err ->
-                    _uiState.update { it.copy(error = err.message ?: "Error actualizando suscripción") }
-                }
-        }
-    }
-
-    fun testAdminRegex(pattern: String, sampleText: String) {
-        val token = credentialStore.getEphemeralAdminToken() ?: return
-        viewModelScope.launch {
-            apiClient.testAdminRegexRule(token, AdminTestRegexRequest(pattern = pattern, text = sampleText))
-                .onSuccess { res ->
-                    _uiState.update { it.copy(admin = it.admin.copy(regexTestResult = res)) }
-                }
-                .onFailure { err ->
-                    _uiState.update { it.copy(error = err.message ?: "Error probando regex") }
-                }
-        }
-    }
-
-    fun publishAdminRegex(provider: String, packageName: String, pattern: String, priority: Int) {
-        val token = credentialStore.getEphemeralAdminToken() ?: return
-        viewModelScope.launch {
-            val req = AdminCreateRegexRequest(
-                provider = provider,
-                packageName = packageName,
-                pattern = pattern,
-                priority = priority
-            )
-            apiClient.createAdminRegexRule(token, req)
-                .onSuccess {
-                    _uiState.update { it.copy(infoBanner = "Nueva regla Regex publicada") }
-                    refreshAdminData()
-                }
-                .onFailure { err ->
-                    _uiState.update { it.copy(error = err.message ?: "Error publicando regex") }
-                }
-        }
-    }
-
     fun logoutOwner() {
         OwnerForegroundService.stop(context)
+        runCatching { FirebaseAuth.getInstance().signOut() }
         credentialStore.clearSession()
+    }
+
+    fun showError(message: String) {
+        _uiState.update { it.copy(error = message) }
     }
 
     fun clearMessages() {
@@ -347,8 +311,8 @@ class OwnerViewModel @Inject constructor(
 
     fun subscriptionBanner(): String? {
         return when (SubscriptionStatus.fromWire(_uiState.value.summary.subscriptionStatus)) {
-            SubscriptionStatus.PAST_DUE -> "Tu suscripción venció (en periodo de gracia). Renueva por Yape/Plin para evitar cortes."
-            SubscriptionStatus.SUSPENDED -> "Servicio suspendido por suscripción vencida. Los cobros no se están enviando al mostrador."
+            SubscriptionStatus.PAST_DUE -> "Plan por renovar (periodo de gracia). Renueva para evitar cortes."
+            SubscriptionStatus.SUSPENDED -> "Servicio en pausa por renovación pendiente. Tus cobros no se están enviando a las cajas."
             else -> null
         }
     }

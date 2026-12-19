@@ -3,7 +3,6 @@ package pe.yapealert.app
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -11,9 +10,10 @@ import androidx.navigation.compose.rememberNavController
 import dagger.hilt.android.AndroidEntryPoint
 import pe.yapealert.core.domain.model.DeviceRole
 import pe.yapealert.core.security.SecureCredentialStore
+import pe.yapealert.core.ui.PagoAlertTheme
 import pe.yapealert.feature.onboarding.OemHealthChecker
 import pe.yapealert.feature.onboarding.OemPermissionsWizardScreen
-import pe.yapealert.feature.onboarding.OwnerRegisterScreen
+import pe.yapealert.feature.onboarding.OwnerAuthScreen
 import pe.yapealert.feature.onboarding.RoleSelectorScreen
 import pe.yapealert.feature.onboarding.WorkerPairScreen
 import pe.yapealert.feature.owner.OwnerDashboardScreen
@@ -29,8 +29,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val initialRoute = resolveStartDestination()
         setContent {
-            MaterialTheme {
-                YapeAlertNavHost(startDestination = initialRoute)
+            PagoAlertTheme {
+                PagoAlertNavHost(startDestination = initialRoute)
             }
         }
     }
@@ -49,7 +49,7 @@ class MainActivity : ComponentActivity() {
 
 private object Routes {
     const val ROLE_SELECTOR = "role_selector"
-    const val OWNER_REGISTER = "owner_register"
+    const val OWNER_AUTH = "owner_auth"
     const val OWNER_PERMISSIONS = "owner_permissions"
     const val OWNER_DASHBOARD = "owner_dashboard"
     const val WORKER_PAIR = "worker_pair"
@@ -57,20 +57,27 @@ private object Routes {
 }
 
 @Composable
-private fun YapeAlertNavHost(startDestination: String) {
+private fun PagoAlertNavHost(startDestination: String) {
     val navController = rememberNavController()
+    val context = androidx.compose.ui.platform.LocalContext.current
+
     NavHost(navController = navController, startDestination = startDestination) {
         composable(Routes.ROLE_SELECTOR) {
             RoleSelectorScreen(
-                onSelectOwner = { navController.navigate(Routes.OWNER_REGISTER) },
+                onSelectOwner = { navController.navigate(Routes.OWNER_AUTH) },
                 onSelectWorker = { navController.navigate(Routes.WORKER_PAIR) }
             )
         }
-        composable(Routes.OWNER_REGISTER) {
-            OwnerRegisterScreen(
+        composable(Routes.OWNER_AUTH) {
+            OwnerAuthScreen(
                 onBack = { navController.popBackStack() },
-                onRegistered = {
-                    navController.navigate(Routes.OWNER_PERMISSIONS) {
+                onAuthenticated = {
+                    val dest = if (OemHealthChecker.getSnapshot(context).allCriticalReady) {
+                        Routes.OWNER_DASHBOARD
+                    } else {
+                        Routes.OWNER_PERMISSIONS
+                    }
+                    navController.navigate(dest) {
                         popUpTo(Routes.ROLE_SELECTOR) { inclusive = true }
                     }
                 }

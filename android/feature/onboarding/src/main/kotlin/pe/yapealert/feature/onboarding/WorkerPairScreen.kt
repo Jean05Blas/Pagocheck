@@ -10,19 +10,27 @@ import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.common.InputImage
+import pe.yapealert.core.ui.PagoAlertColors
+import pe.yapealert.core.ui.PagoAlertOutlinedCard
 import java.util.concurrent.Executors
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun WorkerPairScreen(
     onBack: () -> Unit,
@@ -51,68 +59,88 @@ fun WorkerPairScreen(
         if (state.registeredSuccess) onPaired()
     }
 
-    Scaffold { padding ->
+    Scaffold(
+        containerColor = PagoAlertColors.Background,
+        topBar = {
+            TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = PagoAlertColors.Surface),
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Volver")
+                    }
+                },
+                title = { Text("Vincular caja") }
+            )
+        }
+    ) { padding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .padding(24.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            Text("Vincular celular Trabajador", style = MaterialTheme.typography.headlineSmall)
-            Text(
-                "Pide al dueño que genere un QR o código de 6 caracteres desde su app (dura 5 minutos).",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            PagoAlertOutlinedCard {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Conecta este equipo a tu negocio", style = MaterialTheme.typography.titleLarge)
+                    Text(
+                        "Pide al dueño que genere un QR o código de vinculación de 6 caracteres desde su celular.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = PagoAlertColors.TextSecondary
+                    )
 
-            if (useCamera && hasCameraPermission) {
-                QrScannerPreview(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(240.dp),
-                    onQrDetected = { raw ->
-                        useCamera = false
-                        viewModel.pairWorker(raw)
+                    if (useCamera && hasCameraPermission) {
+                        QrScannerPreview(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(240.dp)
+                                .clip(RoundedCornerShape(12.dp)),
+                            onQrDetected = { raw ->
+                                useCamera = false
+                                viewModel.pairWorker(raw)
+                            }
+                        )
+                    } else {
+                        OutlinedButton(
+                            onClick = {
+                                if (hasCameraPermission) useCamera = true
+                                else permissionLauncher.launch(Manifest.permission.CAMERA)
+                            },
+                            modifier = Modifier.fillMaxWidth().height(50.dp),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(Icons.Default.QrCodeScanner, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Escanear código QR")
+                        }
                     }
-                )
-            } else {
-                OutlinedButton(
-                    onClick = {
-                        if (hasCameraPermission) useCamera = true
-                        else permissionLauncher.launch(Manifest.permission.CAMERA)
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Escanear código QR del dueño")
+
+                    HorizontalDivider(color = PagoAlertColors.Border)
+
+                    OutlinedTextField(
+                        value = manualCode,
+                        onValueChange = { manualCode = it.uppercase().take(6) },
+                        label = { Text("O ingresa el código de 6 caracteres") },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    state.error?.let { err ->
+                        Text(err, color = PagoAlertColors.Danger, style = MaterialTheme.typography.bodySmall)
+                    }
+
+                    Button(
+                        onClick = { viewModel.pairWorker(manualCode) },
+                        enabled = !state.isLoading && manualCode.length == 6,
+                        modifier = Modifier.fillMaxWidth().height(52.dp),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        if (state.isLoading) CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                        else Text("Conectar a la caja")
+                    }
                 }
-            }
-
-            HorizontalDivider()
-
-            OutlinedTextField(
-                value = manualCode,
-                onValueChange = { manualCode = it.uppercase().take(6) },
-                label = { Text("O ingresa el código de 6 caracteres") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            state.error?.let { err ->
-                Text(err, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-            }
-
-            Button(
-                onClick = { viewModel.pairWorker(manualCode) },
-                enabled = !state.isLoading && manualCode.length == 6,
-                modifier = Modifier.fillMaxWidth().height(52.dp)
-            ) {
-                if (state.isLoading) CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                else Text("Conectar a la caja")
-            }
-
-            TextButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) {
-                Text("Volver")
             }
         }
     }
@@ -123,7 +151,6 @@ private fun QrScannerPreview(
     modifier: Modifier = Modifier,
     onQrDetected: (String) -> Unit
 ) {
-    val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scanner = remember { BarcodeScanning.getClient() }
     val executor = remember { Executors.newSingleThreadExecutor() }

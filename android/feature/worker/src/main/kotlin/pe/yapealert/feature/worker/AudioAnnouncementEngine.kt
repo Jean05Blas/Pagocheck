@@ -163,7 +163,7 @@ class AudioAnnouncementEngine @Inject constructor(
     }
 
     fun playTestSound() {
-        queue.trySend("Prueba de sonido YapeAlert. Parlante listo para anunciar cobros.")
+        queue.trySend("Prueba de sonido de PagoAlert. Tus cobros se escucharán así.")
     }
 
     private suspend fun playSingleAnnouncement(spokenText: String) {

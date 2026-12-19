@@ -52,6 +52,7 @@ class WorkerFcmService : FirebaseMessagingService() {
             "payment.new" -> {
                 val amountCents = data["amount_cents"]?.toLongOrNull() ?: return
                 val occurredAtMs = data["occurred_at_ms"]?.toLongOrNull() ?: System.currentTimeMillis()
+                val muted = data["muted"]?.equals("true", ignoreCase = true) == true
                 RealtimeEvent.PaymentNew(
                     eventId = eventId,
                     emittedAtMs = data["emitted_at"]?.toLongOrNull(),
@@ -63,7 +64,8 @@ class WorkerFcmService : FirebaseMessagingService() {
                         securityCode = data["security_code"],
                         occurredAtMs = occurredAtMs,
                         isGroupedSummary = false
-                    )
+                    ),
+                    muted = muted
                 )
             }
             "payment.grouped_summary" -> RealtimeEvent.PaymentGroupedSummary(
@@ -84,6 +86,15 @@ class WorkerFcmService : FirebaseMessagingService() {
                 eventId = eventId,
                 status = SubscriptionStatus.fromWire(data["status"]),
                 message = data["message"]
+            )
+            "device.settings" -> RealtimeEvent.DeviceSettingsChanged(
+                eventId = eventId,
+                deviceId = data["device_id"].orEmpty(),
+                alias = data["alias"],
+                isMuted = data["is_muted"]?.equals("true", ignoreCase = true) == true,
+                mutedUntil = data["muted_until"],
+                isPaused = data["is_paused"]?.equals("true", ignoreCase = true) == true,
+                pausedUntil = data["paused_until"]
             )
             "device.revoked" -> RealtimeEvent.DeviceRevoked(
                 eventId = eventId,

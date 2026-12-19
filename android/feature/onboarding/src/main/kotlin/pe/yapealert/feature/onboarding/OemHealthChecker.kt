@@ -145,27 +145,27 @@ object OemHealthChecker {
 
     fun oemInstructions(brand: OemBrand): List<String> = when (brand) {
         OemBrand.XIAOMI -> listOf(
-            "1. Activa 'Inicio automático' (Autostart) para YapeAlert.",
+            "1. Activa 'Inicio automático' para PagoAlert.",
             "2. En Batería selecciona 'Sin restricciones' (MIUI/HyperOS).",
             "3. En Multitarea (Recientes), mantén presionada la app y pon el candado.",
             "4. En Info de app desactiva 'Pausar actividad si no se usa'."
         )
         OemBrand.SAMSUNG -> listOf(
             "1. En Batería de la app selecciona 'No restringido'.",
-            "2. Agrega YapeAlert a 'Aplicaciones nunca suspendidas automáticamente'.",
+            "2. Agrega PagoAlert a 'Aplicaciones nunca suspendidas automáticamente'.",
             "3. Desactiva 'Quitar permisos si no se usa'."
         )
         OemBrand.HONOR_HUAWEI -> listOf(
             "1. En Inicio de aplicaciones cambia a 'Gestión manual'.",
             "2. Activa Inicio automático, Inicio secundario y Ejecutar en segundo plano.",
-            "Nota: Equipos Huawei sin Google Services no son recomendados como Trabajador."
+            "Nota: Equipos Huawei sin servicios de Google no son recomendados como caja."
         )
         OemBrand.MOTOROLA -> listOf(
             "1. En Batería selecciona 'Sin restricciones'.",
             "2. Desactiva 'Pausar actividad de la app si no se usa'."
         )
         OemBrand.GENERIC -> listOf(
-            "1. Permite acceso a notificaciones solo para leer alertas de Yape/Plin.",
+            "1. Permite la lectura de notificaciones de cobro solo para Yape y bancos Plin.",
             "2. Configura la batería en 'Sin restricciones'."
         )
     }

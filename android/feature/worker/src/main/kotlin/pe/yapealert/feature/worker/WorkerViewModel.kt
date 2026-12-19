@@ -5,6 +5,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import pe.yapealert.core.database.dao.ReceivedPaymentDao
@@ -26,10 +28,13 @@ data class WorkerUiState(
     val ownerStatus: OwnerConnectionStatus = OwnerConnectionStatus.ONLINE,
     val subscriptionStatus: SubscriptionStatus = SubscriptionStatus.ACTIVE,
     val audioHealth: AudioHealthState = AudioHealthState(),
+    val remoteControl: WorkerRemoteControlState = WorkerRemoteControlState(),
+    val localMuted: Boolean = false,
     val todayPayments: List<PaymentEvent> = emptyList(),
     val revoked: Boolean = false
 )
 
+@OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class WorkerViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -41,17 +46,19 @@ class WorkerViewModel @Inject constructor(
     private val apiClient: YapeAlertApiClient
 ) : ViewModel() {
 
-    private val startOfTodayMs: Long = LocalDate.now(ZoneId.of("America/Lima"))
-        .atStartOfDay(ZoneId.of("America/Lima"))
-        .toInstant()
-        .toEpochMilli()
+    private val startOfDayFlow = MutableStateFlow(computeStartOfTodayMs())
+
+    private val todayEntitiesFlow: Flow<List<ReceivedPaymentEntity>> = startOfDayFlow
+        .flatMapLatest { startMs -> receivedPaymentDao.observeToday(startMs) }
 
     val uiState: StateFlow<WorkerUiState> = combine(
         wsClient.connected,
         eventProcessor.ownerStatus,
         eventProcessor.subscriptionStatus,
         audioEngine.audioHealth,
-        receivedPaymentDao.observeToday(startOfTodayMs),
+        todayEntitiesFlow,
+        eventProcessor.remoteControl,
+        credentialStore.localWorkerMutedFlow,
         eventProcessor.revoked
     ) { values ->
         @Suppress("UNCHECKED_CAST")
@@ -61,7 +68,9 @@ class WorkerViewModel @Inject constructor(
         val audio = values[3] as AudioHealthState
         @Suppress("UNCHECKED_CAST")
         val entities = values[4] as List<ReceivedPaymentEntity>
-        val revoked = values[5] as Boolean
+        val remote = values[5] as WorkerRemoteControlState
+        val localMuted = values[6] as Boolean
+        val revoked = values[7] as Boolean
 
         WorkerUiState(
             businessName = credentialStore.getStoreContext()?.businessName.orEmpty(),
@@ -69,6 +78,8 @@ class WorkerViewModel @Inject constructor(
             ownerStatus = owner,
             subscriptionStatus = sub,
             audioHealth = audio,
+            remoteControl = remote,
+            localMuted = localMuted,
             todayPayments = entities.map { e ->
                 PaymentEvent(
                     id = e.id,
@@ -86,14 +97,17 @@ class WorkerViewModel @Inject constructor(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), WorkerUiState())
 
     init {
+        eventProcessor.resetRevokedFlag()
         WorkerForegroundService.start(context)
         refreshToday()
     }
 
     fun refreshToday() {
+        startOfDayFlow.value = computeStartOfTodayMs()
         audioEngine.refreshAudioHealth()
         viewModelScope.launch {
             apiClient.getTodayPayments(sinceTs = 0L).onSuccess { res ->
+                eventProcessor.applyRemoteDeviceState(res.deviceState)
                 val mapped = res.items.map { item ->
                     PaymentEvent(
                         id = item.id,
@@ -111,6 +125,10 @@ class WorkerViewModel @Inject constructor(
         }
     }
 
+    fun toggleLocalMute() {
+        credentialStore.setLocalWorkerMuted(!credentialStore.isLocalWorkerMuted())
+    }
+
     fun testSound() {
         audioEngine.playTestSound()
     }
@@ -123,5 +141,13 @@ class WorkerViewModel @Inject constructor(
     fun disconnectWorker() {
         WorkerForegroundService.stop(context)
         credentialStore.clearSession()
+        viewModelScope.launch(NonCancellable) {
+            receivedPaymentDao.clearAll()
+        }
+    }
+
+    private fun computeStartOfTodayMs(): Long {
+        val lima = ZoneId.of("America/Lima")
+        return LocalDate.now(lima).atStartOfDay(lima).toInstant().toEpochMilli()
     }
 }

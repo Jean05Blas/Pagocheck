@@ -47,7 +47,10 @@ class BearerAuthInterceptor @Inject constructor(
 
     private companion object {
         val PUBLIC_AUTH_PATHS = setOf(
+            "/v1/public-config",
             "/v1/auth/owner/register",
+            "/v1/auth/owner/firebase-login",
+            "/v1/auth/owner/firebase-register",
             "/v1/auth/worker/pair",
             "/v1/auth/refresh"
         )
@@ -131,10 +134,6 @@ class TokenAuthenticator @Inject constructor(
 
     override fun authenticate(route: Route?, response: Response): Request? {
         if (responseCount(response) >= 2) return null
-        if (response.request.url.encodedPath.startsWith("/v1/admin")) {
-            credentialStore.setEphemeralAdminToken(null)
-            return null
-        }
 
         synchronized(lock) {
             val currentAccess = credentialStore.getAccessToken()

@@ -136,7 +136,7 @@ class OwnerForegroundService : Service() {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val channel = NotificationChannel(
             CHANNEL_ID,
-            "Monitor Dueño YapeAlert",
+            "Monitor Dueño PagoAlert",
             NotificationManager.IMPORTANCE_LOW
         ).apply {
             description = "Mantiene activo el reenvío de cobros hacia tu caja"
@@ -147,7 +147,7 @@ class OwnerForegroundService : Service() {
     private fun buildNotification(text: String): Notification {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_notify_sync)
-            .setContentTitle("YapeAlert — Modo Dueño")
+            .setContentTitle("PagoAlert — Modo Dueño")
             .setContentText(text)
             .setOngoing(true)
             .setSilent(true)

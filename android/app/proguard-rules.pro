@@ -31,6 +31,13 @@
 }
 -keep class pe.yapealert.feature.owner.OutboxSyncWorker { *; }
 
-# Firebase Messaging & ML Kit
+# Firebase Auth, Messaging & Credential Manager / Google Identity
 -dontwarn com.google.firebase.**
+-keep class com.google.firebase.auth.** { *; }
+-keep class com.google.android.libraries.identity.googleid.** { *; }
+-keep class androidx.credentials.** { *; }
+-dontwarn androidx.credentials.**
+-dontwarn com.google.android.gms.**
+
+# ML Kit
 -keep class com.google.mlkit.vision.barcode.** { *; }
