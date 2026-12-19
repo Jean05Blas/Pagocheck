@@ -23,11 +23,59 @@ export interface RegisterOwnerInput {
   business_name: string;
   owner_phone: string;
   pin_hash: string;
+  email?: string | null;
+  firebase_uid?: string | null;
+  auth_provider?: string;
+  display_name?: string | null;
   is_superadmin?: boolean;
   device_name: string;
   android_id_hash: string;
   device_secret_enc: string;
   refresh_token_hash: string;
+}
+
+export interface RegisterOwnerFirebaseInput {
+  email: string | null;
+  firebase_uid: string;
+  auth_provider: string;
+  display_name: string | null;
+  business_name: string;
+  owner_phone: string;
+  pin_hash: string;
+  is_superadmin: boolean;
+  client_type: 'android' | 'web';
+  device_name?: string;
+  android_id_hash?: string;
+  device_secret_enc?: string;
+  refresh_token_hash: string;
+}
+
+export interface RegisterOwnerFirebaseResult {
+  tenant: Tenant;
+  branch: Branch;
+  register: Register;
+  user: User;
+  device?: Device;
+  web_session?: WebSession;
+}
+
+export interface ReconnectOwnerListenerInput {
+  tenant_id: string;
+  branch_id: string;
+  register_id: string;
+  device_name: string;
+  android_id_hash: string;
+  device_secret_enc: string;
+  refresh_token_hash: string;
+  replace_listener?: boolean;
+}
+
+export interface PatchDeviceControlsInput {
+  alias?: string | null;
+  is_muted?: boolean;
+  muted_until?: string | null;
+  is_paused?: boolean;
+  paused_until?: string | null;
 }
 
 export interface RegisterOwnerResult {
@@ -193,6 +241,7 @@ export interface BackendStore {
   checkReady(): Promise<ReadinessResult>;
 
   registerOwner(input: RegisterOwnerInput): Promise<RegisterOwnerResult>;
+  registerOwnerFirebase(input: RegisterOwnerFirebaseInput): Promise<RegisterOwnerFirebaseResult>;
   createTenantAdmin(input: CreateTenantAdminInput): Promise<Tenant>;
   getTenantById(tenantId: string): Promise<Tenant | null>;
   updateTenantSettings(tenantId: string, settings: TenantSettings): Promise<Tenant | null>;
@@ -202,12 +251,32 @@ export interface BackendStore {
   getDeviceByRefreshTokenHash(refreshTokenHash: string): Promise<Device | null>;
   rotateDeviceRefreshToken(deviceId: string, newRefreshTokenHash: string): Promise<void>;
   listDevicesByTenant(tenantId: string): Promise<Device[]>;
+  patchDeviceControls(
+    tenantId: string,
+    deviceId: string,
+    patch: PatchDeviceControlsInput
+  ): Promise<Device | null>;
+  reconnectOrReplaceOwnerListener(
+    input: ReconnectOwnerListenerInput
+  ): Promise<{ device: Device; revoked_device_ids: string[] }>;
   revokeDevice(tenantId: string, deviceId: string): Promise<Device | null>;
   isDeviceRevoked(deviceId: string): Promise<boolean>;
   updateDeviceFcmToken(tenantId: string, deviceId: string, fcmToken: string): Promise<void>;
+  getActiveWorkersForRegister(tenantId: string, registerId: string): Promise<Device[]>;
   getActiveWorkerFcmTokens(tenantId: string, registerId: string): Promise<string[]>;
   getOwnerUser(tenantId: string): Promise<User | null>;
   findOwnerUserByPhone(phone: string): Promise<{
+    user: User;
+    tenant: Tenant;
+    branch_id: string;
+    register_id: string;
+  } | null>;
+  findOwnerByFirebaseOrEmail(
+    firebaseUid: string,
+    email: string | null,
+    authProvider?: string,
+    displayName?: string | null
+  ): Promise<{
     user: User;
     tenant: Tenant;
     branch_id: string;
@@ -223,6 +292,8 @@ export interface BackendStore {
   getWebSessionByRefreshTokenHash(refreshTokenHash: string): Promise<{
     session: WebSession;
     is_superadmin: boolean;
+    email: string | null;
+    owner_phone: string | null;
   } | null>;
   rotateWebSessionRefreshToken(sessionId: string, newRefreshTokenHash: string): Promise<void>;
   isWebSessionRevoked(sessionId: string): Promise<boolean>;
@@ -263,6 +334,7 @@ export interface BackendStore {
   evaluateSubscriptionsWatchdog(nowMs: number, graceHours: number): Promise<WatchdogTransition[]>;
 
   upsertHeartbeat(hb: HeartbeatSnapshot, ttlSeconds?: number): Promise<void>;
+  getDeviceHeartbeats(deviceIds: string[]): Promise<Map<string, HeartbeatSnapshot>>;
   getOwnerHeartbeat(tenantId: string, registerId: string): Promise<HeartbeatSnapshot | null>;
   getAllOwnerHeartbeats(): Promise<HeartbeatSnapshot[]>;
 

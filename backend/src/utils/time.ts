@@ -1,4 +1,4 @@
-import type { HeartbeatSnapshot, HeartbeatStatus, TenantSettings } from '../types.js';
+import type { Device, HeartbeatSnapshot, HeartbeatStatus, TenantSettings } from '../types.js';
 
 const LIMA_OFFSET_MS = -5 * 60 * 60 * 1000; // Peru UTC-5 (no DST)
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -105,9 +105,27 @@ export function computeHeartbeatStatus(
   nowMs = Date.now()
 ): HeartbeatStatus {
   if (!hb) return 'unknown';
-  if (!hb.nls_connected) return 'listener_down';
+  if (hb.role === 'owner_listener' && !hb.nls_connected) return 'listener_down';
   const elapsedMs = Math.max(0, nowMs - hb.last_seen_ms);
   if (elapsedMs <= 90_000) return 'online';
   if (elapsedMs <= 180_000) return 'verifying';
   return 'offline';
+}
+
+export function isDeviceMutedNow(device: Pick<Device, 'is_muted' | 'muted_until'>, nowMs = Date.now()): boolean {
+  if (device.is_muted) return true;
+  if (device.muted_until) {
+    const until = Date.parse(device.muted_until);
+    if (Number.isFinite(until) && until > nowMs) return true;
+  }
+  return false;
+}
+
+export function isDevicePausedNow(device: Pick<Device, 'is_paused' | 'paused_until'>, nowMs = Date.now()): boolean {
+  if (device.is_paused) return true;
+  if (device.paused_until) {
+    const until = Date.parse(device.paused_until);
+    if (Number.isFinite(until) && until > nowMs) return true;
+  }
+  return false;
 }

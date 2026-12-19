@@ -18,8 +18,10 @@ export interface FcmSender {
   sendHighPriorityData(tokens: string[], data: FcmDataPayload): Promise<number>;
 }
 
+const FCM_APP_NAME = 'pagoalert-fcm';
+
 export class FirebaseFcmSender implements FcmSender {
-  private initialized = false;
+  private messagingApp?: admin.app.App;
   private logger?: { warn: (msg: string, ...args: unknown[]) => void; info: (msg: string) => void };
 
   constructor(
@@ -30,10 +32,10 @@ export class FirebaseFcmSender implements FcmSender {
     if (serviceAccountJson) {
       try {
         const parsed = JSON.parse(serviceAccountJson) as admin.ServiceAccount;
-        if (admin.apps.length === 0) {
-          admin.initializeApp({ credential: admin.credential.cert(parsed) });
-        }
-        this.initialized = true;
+        const existing = admin.apps.find((a) => a?.name === FCM_APP_NAME);
+        this.messagingApp =
+          existing ??
+          admin.initializeApp({ credential: admin.credential.cert(parsed) }, FCM_APP_NAME);
       } catch (err) {
         this.logger?.warn('Failed to initialize Firebase Admin SDK; FCM running in dry-run mode', err);
       }
@@ -44,7 +46,7 @@ export class FirebaseFcmSender implements FcmSender {
     const cleanTokens = tokens.filter(Boolean);
     if (cleanTokens.length === 0) return 0;
 
-    if (!this.initialized) {
+    if (!this.messagingApp) {
       this.logger?.info(`[FCM dry-run] Would send high-priority data event ${data.event_id} to ${cleanTokens.length} token(s)`);
       return cleanTokens.length;
     }
@@ -57,7 +59,7 @@ export class FirebaseFcmSender implements FcmSender {
     }
 
     // CRITICAL: priority='high', ttl=60s (no old audio hours later), NO collapseKey (never overwrite consecutive payments)
-    const response = await admin.messaging().sendEachForMulticast({
+    const response = await this.messagingApp.messaging().sendEachForMulticast({
       tokens: cleanTokens,
       data: cleanData,
       android: {

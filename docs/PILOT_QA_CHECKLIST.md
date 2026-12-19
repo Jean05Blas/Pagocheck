@@ -1,59 +1,41 @@
-# Plan de QA, Seguridad y Criterios Go/No-Go — Piloto 15 Locales + Despliegue Remoto
+# Plan de QA, Seguridad y Criterios Go/No-Go — PagoAlert v2
 
-Este checklist rige la validación técnica, operativa y de seguridad para el despliegue remoto privado con BD real (PostgreSQL + Redis) y la instalación en los 15 comercios piloto en Perú.
+Este checklist rige la validación técnica, funcional, de UX y de seguridad para **PagoAlert v2** antes de desplegar a producción/piloto en los 15 comercios.
 
 ---
 
 ## 1. Controles de Seguridad Obligatorios a Verificar
 
-- [ ] **Whitelist de paquetes y firma de apps de pago:** `PaymentNotificationListenerService` rechaza cualquier notificación cuyo `packageName` no pertenezca a la allowlist (`Yape`, `BCP`, `Interbank`, `BBVA`, `Scotiabank`, `BanBif`, etc.) o cuya firma SHA-256 no coincida con los certificados oficiales configurados.
-- [ ] **Bloqueo de spoofing local:** App tercera enviando notificación `"Yape! Carlos te envió S/ 80.00"` -> **0%** de detecciones o envíos al backend.
-- [ ] **Autenticación HMAC + Anti-Replay (`owner_listener`):**
-  - `POST /v1/payments/ingest` sin `X-Signature` o con firma alterada -> `401/403`.
-  - Reenvío exacto del mismo request (`X-Nonce` repetido) -> `401`.
-  - Request con `X-Timestamp` fuera de ventana (`> 90s` de desfase) -> `401`.
-  - Token `owner_web` o `worker_speaker` intentando llamar `POST /v1/payments/ingest` -> `403`.
-- [ ] **Seguridad de Acceso Remoto Privado (`OWNER_INVITE_CODE`) y Portal Dueño/Admin:**
-  - Si `OWNER_INVITE_CODE` está configurado, `POST /v1/auth/owner/register` sin `invite_code` válido -> `403`.
-  - `POST /v1/auth/owner/web-login`: bloqueo `429` tras 5 intentos fallidos de PIN en 5 minutos; solo devuelve `is_superadmin: true` para cuentas autorizadas.
-  - `POST /v1/auth/admin/unlock`: bloqueo `429` tras 5 intentos fallidos de `admin_key` en 5 minutos; sin `admin_token` (`adm: true`), `sid: true` o `X-Admin-Key`, `/v1/admin/*` responde `401/403`.
-  - `GET /health/ready`: retorna `200` solo cuando PostgreSQL (`SELECT 1`) y Redis (`PING`) responden; `503` si alguno cae.
-- [ ] **Seguridad del Código de Seguridad Yape (3 dígitos):**
-  - Con `show_security_code = false`, Android NO envía `security_code` y el trabajador muestra `null`/vacío (nunca el texto `"null"`).
-  - Con `show_security_code = true`, el trabajador (Android y Web) lo muestra **solo en pantalla** y **NUNCA lo lee en voz alta por TTS**.
-  - En backend, `security_code` NO existe como columna en PostgreSQL ni aparece en logs/stdout; solo vive en Redis (`TTL <= 30 min`).
-- [ ] **Privacidad Ley N° 29733:**
-  - `raw_notification_text` NO se persiste en Postgres ni aparece en `logcat` de release.
-  - `GET /v1/payments/today` (trabajador) no expone totales; `GET /v1/payments/summary` devuelve `403` para `worker_speaker`.
-- [ ] **QR / Código de Trabajador efímero y revocable:**
-  - Código expira a los 5 min (`410`) y se invalida tras el primer uso (`409`); rate-limit `429` tras 5 intentos fallidos.
-  - Al revocar trabajador (`DELETE /v1/devices/:id`), su WS cae en `< 2s` (`4001`), deja de recibir FCM y limpia sesión local.
-- [ ] **TLS, Pinning y APK Release:**
-  - Tráfico remoto 100% sobre `https://` y `wss://`; `allowBackup="false"` en `AndroidManifest.xml`; APK `assembleRelease` probado sin crashes de R8/ProGuard en Gson/Kotlin Serialization, RE2/J, OkHttp, Room y Hilt.
+- [ ] **Whitelist de paquetes y firma de apps de pago:** `PaymentNotificationListenerService` rechaza cualquier notificación fuera de la allowlist (`Yape`, `BCP`, `Interbank`, `BBVA`, `Scotiabank`, `BanBif`) o con firma SHA-256 distinta.
+- [ ] **Anti-spoofing local y HMAC + Anti-Replay:**
+  - Notificación falsa local -> **0%** detección.
+  - `POST /v1/payments/ingest` exige **estrictamente** `owner_listener` + HMAC + `X-Nonce` único (`401` en replay, `401` fuera de `±90s`, `403` para `owner_web`/`worker_speaker`).
+- [ ] **Firebase Auth (Email/Password + Google Sign-In, SIN Facebook):**
+  - Verificación de `id_token` contra proyecto `pagocheckv1` (y `email_verified` obligatorio al vincular por correo o autorizar `ADMIN_EMAILS`).
+  - Sin código de invitación obligatorio cuando `OWNER_INVITE_CODE` está vacío; Términos y Condiciones obligatorios en registro (incluyendo Google Sign-In desde tab `Ingresar` para cuentas nuevas).
+  - Re-login en Android (`POST /v1/auth/owner/firebase-login`) reconecta/reemplaza `owner_listener` limpiamente (**0** errores `409`).
+- [ ] **Aislamiento estricto de SuperAdmin y opciones técnicas:**
+  - **Android:** Cero UI/código de SuperAdmin (`OwnerAdminTab` eliminado); `usesCleartextTraffic="true"` solo en `src/debug/AndroidManifest.xml`; `ServerConfigDialog` oculto tras **7 toques** en `PagoAlert v2.0.0`.
+  - **Web `/`:** Solo `Soy Dueño` y `Vista Caja` (cero `Operador Admin`, `ADMIN_API_KEY`, `Demo Local` o URL técnica).
+  - **Web `/admin`:** Ruta oculta protegida (`ADMIN_API_KEY` o `ADMIN_EMAILS` verificados); propietarios normales reciben `403`.
+- [ ] **Separación real de controles por trabajador (Mute vs Pause vs Revoke):**
+  - **Silenciar:** Trabajador recibe WS `payment.new` (`muted: true`) y lo muestra con banner *"Silenciado por el dueño (solo visual)"*, **sin TTS ni FCM**.
+  - **Pausar:** Trabajador **no** recibe `payment.new` por WS ni FCM, y `GET /v1/payments/today` devuelve `items: []` + `device_state.is_paused = true`.
+  - **Revocar:** WS cerrado (`4001`), API devuelve `401` y limpia sesión local.
+- [ ] **Seguridad del Código de Seguridad Yape (3 dígitos) y Ley N° 29733:**
+  - Solo visual cuando `show_security_code = true`; **NUNCA** locutado por TTS (Android ni Web); **NUNCA** persistido en PostgreSQL ni en logs (solo efímero en Redis TTL 30 min y RAM).
+  - Redacción de `?token=[REDACTED]` en logs de acceso Fastify (`/v1/realtime`).
+  - `allowBackup="false"` en Android; `smoke-remote.mjs` y `git status` libres de secretos.
 
 ---
 
-## 2. Matriz de Pruebas Funcionales y de Campo
+## 2. Matriz de Pruebas Funcionales y de Campo (OEMs + Audio + Red)
 
-### A. Dispositivos y OEMs Reales (Gama Baja/Media Perú, 2–4 GB RAM, Android 10–15)
-| Marca / Capa | Configuración Crítica a Verificar | Resultado Esperado |
-| :--- | :--- | :--- |
-| **Xiaomi / Redmi / POCO** (MIUI 13–14 / HyperOS) | Autostart ON + Batería "Sin restricciones" + Candado en Recientes + Sin hibernación | NLS y FGS sobreviven > 24h sin morir con pantalla apagada |
-| **Samsung** (OneUI 4–7) | App en "Nunca suspendida" + Batería "No restringido" | Sockets y NLS activos sin cortes nocturnos |
-| **Motorola** (Android Stock/MyUX) | Ignorar optimización de batería + sin pausa por inactividad | Reconexión automática tras Doze |
-| **Huawei / Honor** | Gestión manual de inicio (y verificar presencia de GMS) | Si no tiene GMS, documentar que NO es apto como Trabajador dependiente de FCM |
-
-### B. Captura de Notificaciones Reales, Portal Unificado y Remoto
-- [ ] **Yape y Plin Multi-banco:** Yape (con/sin código de seguridad, 2 pagos del mismo monto/pagador en < 1 min con distinto código de seguridad no colisionan en `content_fingerprint`), BCP, Interbank, BBVA, Scotiabank, BanBif; negativos (*"Yapeaste"*, *"Enviaste"*, promos).
-- [ ] **Notificación agrupada (`FLAG_GROUP_SUMMARY` / `InboxStyle`):** Simular `"Tienes 3 Yapes nuevos"`: extrae líneas si existen o alerta `"Pagos agrupados en celular del dueño — verificar app"`.
-- [ ] **URL remota configurable en APK:** Cambiar URL del servidor en pantalla de configuración Android -> probar `/health` -> registrar dueño, vincular trabajador y recibir pago en vivo sobre HTTPS/WSS.
-- [ ] **Portal Web Unificado (`admin-web` servido en mismo origen):** Login Dueño (`owner_phone + pin`) -> ver cobros en vivo por WS (código solo visual) -> generar código pairing -> desbloquear **Modo Admin / Operador** dentro del Dueño con `Admin Key` -> extender suscripción y probar Regex RE2.
-
-### C. Red, Audio, Pantalla Apagada y Watchdog
-- [ ] **Dueño y Trabajador offline 5 min:** Cola Room FIFO + regla `> 120s` (*"Pago atrasado de hace X minutos"*); sync delta trabajador sin re-locutar histórico.
-- [ ] **Doble canal (WS + FCM) con pantalla bloqueada:** 30 min, 2h y **8h nocturnas** -> **0 lecturas dobles**, latencia p95 <= 4s.
-- [ ] **Bluetooth y Audio:** Pre-roll chime 300–500 ms despierta parlante BT en standby; fallback automático a altavoz al apagar BT; banner rojo + vibración + `volume_zero: true` en Vol=0/DND; botones **"Probar sonido"** y **"Repetir último pago"**.
-- [ ] **SubscriptionWatchdog:** Gracia 48h (`past_due`) y corte nocturno (`03:00 America/Lima`) a `suspended` con alerta explícita en trabajador (*"Servicio pausado — revisar Yape/Plin manualmente"*).
+- [ ] **Marca unificada `PagoAlert`:** Logo SVG/vectorial presente en Web y launcher Android; cero residuos de `YapeAlert`, `Yape & Plin Voz` o `PagoCheck` en UI visible.
+- [ ] **OEMs reales (Android 10–15, gama baja/media 2–4 GB RAM):** Xiaomi/Redmi (Autostart + Sin restricciones + Candado), Samsung (Nunca suspendida), Motorola (Sin optimización batería).
+- [ ] **Yape + Plin Multi-banco + Agrupados:** Montos con `tnum`, regla negativa (*"Yapeaste"*), `FLAG_GROUP_SUMMARY` / `InboxStyle`, `content_fingerprint` distinto cuando cambia `security_code` dentro del mismo minuto.
+- [ ] **Audio y Pantalla apagada (8h noche):** Pre-roll chime BT anti-standby, fallback altavoz al apagar BT, alerta Vol=0/DND, botón local `Silenciar / Activar`, `Probar sonido`, `Repetir último`, y regla `> 120s` (*"Pago atrasado"*).
+- [ ] **Portal Web Dueño y Horarios:** `GET/PATCH /v1/tenant/settings` con `explicitNulls` al cancelar pausa 1h y limpiar `muted_until`/`paused_until`, editor de días/horario comercial (`HH:mm`), QR countdown real + botón `Regenerar código`.
 
 ---
 
@@ -61,10 +43,8 @@ Este checklist rige la validación técnica, operativa y de seguridad para el de
 
 | # | Criterio | Meta Obligatoria (Go) | Bloqueante |
 | :-: | :--- | :--- | :-: |
-| 1 | **Seguridad y Anti-spoofing** | 0% falsos positivos; 100% rechazo HMAC inválido/replay, `invite_code` inválido y brute-force (`429`); 0 fugas de `security_code` en Postgres/logs | Sí |
-| 2 | **Smoke Test Remoto** | `node backend/scripts/smoke-remote.mjs <URL_REMOTA>` pasando al 100% contra despliegue real (Postgres + Redis + HTTPS/WSS) | Sí |
-| 3 | **Builds y Tests Automatizados** | `backend` (`npm run build && npm test`), `admin-web` (`npm run build`) y `android` (`test`, `assembleDebug`, `assembleRelease`) en verde | Sí |
-| 4 | **Confiabilidad en OEMs reales** | >= 98% entregas/locuciones exitosas en prueba continua 24–48h en Xiaomi/Redmi, Samsung y Motorola (incluyendo Doze >2h) | Sí |
-| 5 | **Latencia extremo a extremo** | p95 `<= 4 segundos` desde notificación en dueño hasta inicio de voz en trabajador (4G/WiFi normal) | Sí |
-| 6 | **Antiduplicados** | 0% pagos duplicados en 100 eventos WS+FCM+reintentos; 0 falsos duplicados cuando cambia `security_code` | Sí |
-| 7 | **Pre-piloto en campo** | Validado con >= 2 usuarios no técnicos (wizard OEM + "Probar sonido" + Portal Web Dueño) antes de los 15 locales | Sí |
+| 1 | **Seguridad, Roles y Privacidad** | 0 fugas de `security_code`, `?token=` o secretos; 0 SuperAdmin/Facebook en clientes; 100% rechazo HMAC inválido/replay/RBAC | Sí |
+| 2 | **Builds y Tests Automatizados** | `backend` (`tsc` + Vitest 100%), `admin-web` (`tsc -b && vite build`), `android` (JUnit 100% + `assembleDebug` + `assembleRelease`) en verde | Sí |
+| 3 | **Smoke Test Remoto** | `node backend/scripts/smoke-remote.mjs <URL_REMOTA>` pasando al 100% contra BD real (Postgres + Redis) | Sí |
+| 4 | **Mute vs Pause vs Revoke + Re-login** | 100% verificado end-to-end (sin `409` al re-iniciar sesión en Android/Web) | Sí |
+| 5 | **Confiabilidad OEM y Latencia** | >= 98% entregas en 24–48h (Xiaomi/Samsung/Motorola) y latencia p95 `<= 4s` | Sí |

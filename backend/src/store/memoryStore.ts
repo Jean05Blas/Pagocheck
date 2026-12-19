@@ -35,8 +35,12 @@ import type {
   IngestPaymentInput,
   IngestPaymentResult,
   OwnerSummaryResult,
+  PatchDeviceControlsInput,
   ReadinessResult,
+  ReconnectOwnerListenerInput,
   RegexBundle,
+  RegisterOwnerFirebaseInput,
+  RegisterOwnerFirebaseResult,
   RegisterOwnerInput,
   RegisterOwnerResult,
   UpdateSubscriptionInput,
@@ -195,6 +199,7 @@ export class MemoryStore implements BackendStore {
   private revokedDevices = new Set<string>();
   private ephemeralSecCodes = new Map<string, { code: string; expiresAt: number }>();
   private heartbeats = new Map<string, { hb: HeartbeatSnapshot; expiresAt: number }>();
+  private deviceHeartbeats = new Map<string, { hb: HeartbeatSnapshot; expiresAt: number }>();
   private fingerprintCache = new Map<string, { occurredAtMs: number; expiresAt: number }>();
   private emitter = new EventEmitter();
 
@@ -257,6 +262,10 @@ export class MemoryStore implements BackendStore {
       tenant_id: tenantId,
       role: 'owner',
       phone: input.owner_phone,
+      email: input.email ?? null,
+      firebase_uid: input.firebase_uid ?? null,
+      auth_provider: input.auth_provider ?? 'legacy_phone',
+      display_name: input.display_name ?? null,
       pin_hash: input.pin_hash,
       is_superadmin: Boolean(input.is_superadmin),
       status: 'active',
@@ -269,6 +278,7 @@ export class MemoryStore implements BackendStore {
       register_id: registerId,
       role: 'owner_listener',
       device_name: input.device_name,
+      alias: null,
       android_id_hash: input.android_id_hash,
       device_secret_enc: input.device_secret_enc,
       refresh_token_hash: input.refresh_token_hash,
@@ -276,6 +286,10 @@ export class MemoryStore implements BackendStore {
       app_version: null,
       os_info: null,
       last_seen_at: now,
+      is_muted: false,
+      muted_until: null,
+      is_paused: false,
+      paused_until: null,
       is_revoked: false,
       revoked_at: null,
       created_at: now
@@ -288,6 +302,128 @@ export class MemoryStore implements BackendStore {
     this.devices.set(deviceId, device);
 
     return { tenant, branch, register, user, device };
+  }
+
+  async registerOwnerFirebase(
+    input: RegisterOwnerFirebaseInput
+  ): Promise<RegisterOwnerFirebaseResult> {
+    for (const t of this.tenants.values()) {
+      if (t.owner_phone === input.owner_phone) {
+        const err = new Error('Este número de celular ya está registrado') as Error & {
+          statusCode?: number;
+        };
+        err.statusCode = 409;
+        throw err;
+      }
+    }
+    for (const u of this.users.values()) {
+      if (u.firebase_uid === input.firebase_uid) {
+        const err = new Error('Esta cuenta ya tiene un negocio registrado') as Error & {
+          statusCode?: number;
+        };
+        err.statusCode = 409;
+        throw err;
+      }
+      if (input.email && u.email && u.email.toLowerCase() === input.email.toLowerCase()) {
+        const err = new Error('Este correo ya tiene un negocio registrado') as Error & {
+          statusCode?: number;
+        };
+        err.statusCode = 409;
+        throw err;
+      }
+    }
+
+    const now = new Date().toISOString();
+    const tenantId = crypto.randomUUID();
+    const branchId = crypto.randomUUID();
+    const registerId = crypto.randomUUID();
+    const userId = crypto.randomUUID();
+
+    const tenant: Tenant = {
+      id: tenantId,
+      business_name: input.business_name,
+      doc_number: null,
+      owner_phone: input.owner_phone,
+      status: 'onboarding',
+      trial_started_at: null,
+      trial_ends_at: null,
+      settings: structuredClone(DEFAULT_SETTINGS),
+      created_at: now,
+      updated_at: now
+    };
+    const branch: Branch = {
+      id: branchId,
+      tenant_id: tenantId,
+      name: 'Principal',
+      timezone: 'America/Lima',
+      is_default: true,
+      created_at: now
+    };
+    const register: Register = {
+      id: registerId,
+      tenant_id: tenantId,
+      branch_id: branchId,
+      name: 'Caja 1',
+      is_default: true,
+      created_at: now
+    };
+    const user: User = {
+      id: userId,
+      tenant_id: tenantId,
+      role: 'owner',
+      phone: input.owner_phone,
+      email: input.email,
+      firebase_uid: input.firebase_uid,
+      auth_provider: input.auth_provider,
+      display_name: input.display_name,
+      pin_hash: input.pin_hash,
+      is_superadmin: input.is_superadmin,
+      status: 'active',
+      created_at: now
+    };
+
+    this.tenants.set(tenantId, tenant);
+    this.branches.set(branchId, branch);
+    this.registers.set(registerId, register);
+    this.users.set(userId, user);
+
+    if (input.client_type === 'android') {
+      const deviceId = crypto.randomUUID();
+      const device: Device = {
+        id: deviceId,
+        tenant_id: tenantId,
+        branch_id: branchId,
+        register_id: registerId,
+        role: 'owner_listener',
+        device_name: input.device_name ?? 'Android Dueño',
+        alias: null,
+        android_id_hash: input.android_id_hash ?? crypto.randomUUID(),
+        device_secret_enc: input.device_secret_enc ?? null,
+        refresh_token_hash: input.refresh_token_hash,
+        fcm_token: null,
+        app_version: null,
+        os_info: null,
+        last_seen_at: now,
+        is_muted: false,
+        muted_until: null,
+        is_paused: false,
+        paused_until: null,
+        is_revoked: false,
+        revoked_at: null,
+        created_at: now
+      };
+      this.devices.set(deviceId, device);
+      return { tenant, branch, register, user, device };
+    }
+
+    const session = await this.createWebSession({
+      tenant_id: tenantId,
+      branch_id: branchId,
+      register_id: registerId,
+      user_id: userId,
+      refresh_token_hash: input.refresh_token_hash
+    });
+    return { tenant, branch, register, user, web_session: session };
   }
 
   async createTenantAdmin(input: CreateTenantAdminInput): Promise<Tenant> {
@@ -340,6 +476,10 @@ export class MemoryStore implements BackendStore {
         tenant_id: tenantId,
         role: 'owner',
         phone: input.owner_phone,
+        email: null,
+        firebase_uid: null,
+        auth_provider: 'admin_created',
+        display_name: null,
         pin_hash: input.pin_hash,
         is_superadmin: false,
         status: 'active',
@@ -475,6 +615,80 @@ export class MemoryStore implements BackendStore {
       .sort((a, b) => b.created_at.localeCompare(a.created_at));
   }
 
+  async patchDeviceControls(
+    tenantId: string,
+    deviceId: string,
+    patch: PatchDeviceControlsInput
+  ): Promise<Device | null> {
+    const d = this.devices.get(deviceId);
+    if (!d || d.tenant_id !== tenantId || d.is_revoked) return null;
+    if (patch.alias !== undefined) d.alias = patch.alias;
+    if (patch.is_muted !== undefined) d.is_muted = patch.is_muted;
+    if (patch.muted_until !== undefined) d.muted_until = patch.muted_until;
+    if (patch.is_paused !== undefined) d.is_paused = patch.is_paused;
+    if (patch.paused_until !== undefined) d.paused_until = patch.paused_until;
+    return d;
+  }
+
+  async reconnectOrReplaceOwnerListener(
+    input: ReconnectOwnerListenerInput
+  ): Promise<{ device: Device; revoked_device_ids: string[] }> {
+    const now = new Date().toISOString();
+    const existingListeners = Array.from(this.devices.values()).filter(
+      (d) =>
+        d.tenant_id === input.tenant_id &&
+        d.role === 'owner_listener' &&
+        !d.is_revoked
+    );
+
+    const sameDevice = !input.replace_listener
+      ? existingListeners.find((d) => d.android_id_hash === input.android_id_hash)
+      : undefined;
+
+    if (sameDevice) {
+      sameDevice.device_name = input.device_name;
+      sameDevice.device_secret_enc = input.device_secret_enc;
+      sameDevice.refresh_token_hash = input.refresh_token_hash;
+      sameDevice.last_seen_at = now;
+      return { device: sameDevice, revoked_device_ids: [] };
+    }
+
+    const revokedIds: string[] = [];
+    for (const old of existingListeners) {
+      old.is_revoked = true;
+      old.revoked_at = now;
+      this.revokedDevices.add(old.id);
+      revokedIds.push(old.id);
+    }
+
+    const deviceId = crypto.randomUUID();
+    const device: Device = {
+      id: deviceId,
+      tenant_id: input.tenant_id,
+      branch_id: input.branch_id,
+      register_id: input.register_id,
+      role: 'owner_listener',
+      device_name: input.device_name,
+      alias: null,
+      android_id_hash: input.android_id_hash,
+      device_secret_enc: input.device_secret_enc,
+      refresh_token_hash: input.refresh_token_hash,
+      fcm_token: null,
+      app_version: null,
+      os_info: null,
+      last_seen_at: now,
+      is_muted: false,
+      muted_until: null,
+      is_paused: false,
+      paused_until: null,
+      is_revoked: false,
+      revoked_at: null,
+      created_at: now
+    };
+    this.devices.set(deviceId, device);
+    return { device, revoked_device_ids: revokedIds };
+  }
+
   async revokeDevice(tenantId: string, deviceId: string): Promise<Device | null> {
     const d = this.devices.get(deviceId);
     if (!d || d.tenant_id !== tenantId) return null;
@@ -499,6 +713,16 @@ export class MemoryStore implements BackendStore {
     if (d && d.tenant_id === tenantId) {
       d.fcm_token = fcmToken;
     }
+  }
+
+  async getActiveWorkersForRegister(tenantId: string, registerId: string): Promise<Device[]> {
+    return Array.from(this.devices.values()).filter(
+      (d) =>
+        d.tenant_id === tenantId &&
+        d.register_id === registerId &&
+        d.role === 'worker_speaker' &&
+        !d.is_revoked
+    );
   }
 
   async getActiveWorkerFcmTokens(tenantId: string, registerId: string): Promise<string[]> {
@@ -539,6 +763,44 @@ export class MemoryStore implements BackendStore {
     return null;
   }
 
+  async findOwnerByFirebaseOrEmail(
+    firebaseUid: string,
+    email: string | null,
+    authProvider?: string,
+    displayName?: string | null
+  ) {
+    let matched: User | null = null;
+    for (const u of this.users.values()) {
+      if (u.role === 'owner' && u.status === 'active' && u.firebase_uid === firebaseUid) {
+        matched = u;
+        break;
+      }
+    }
+    if (!matched && email) {
+      const lower = email.toLowerCase();
+      for (const u of this.users.values()) {
+        if (u.role === 'owner' && u.status === 'active' && u.email?.toLowerCase() === lower) {
+          matched = u;
+          if (!u.firebase_uid) u.firebase_uid = firebaseUid;
+          if (authProvider && u.auth_provider === 'legacy_phone') u.auth_provider = authProvider;
+          if (displayName && !u.display_name) u.display_name = displayName;
+          break;
+        }
+      }
+    }
+    if (!matched) return null;
+    const tenant = this.tenants.get(matched.tenant_id);
+    if (!tenant) return null;
+    const branch = Array.from(this.branches.values()).find(
+      (b) => b.tenant_id === tenant.id && b.is_default
+    );
+    const reg = Array.from(this.registers.values()).find(
+      (r) => r.tenant_id === tenant.id && r.is_default
+    );
+    if (!branch || !reg) return null;
+    return { user: matched, tenant, branch_id: branch.id, register_id: reg.id };
+  }
+
   async createWebSession(input: {
     tenant_id: string;
     branch_id: string;
@@ -567,7 +829,12 @@ export class MemoryStore implements BackendStore {
     for (const s of this.webSessions.values()) {
       if (s.refresh_token_hash === refreshTokenHash) {
         const user = this.users.get(s.user_id);
-        return { session: s, is_superadmin: Boolean(user?.is_superadmin) };
+        return {
+          session: s,
+          is_superadmin: Boolean(user?.is_superadmin),
+          email: user?.email ?? null,
+          owner_phone: user?.phone ?? null
+        };
       }
     }
     return null;
@@ -643,6 +910,7 @@ export class MemoryStore implements BackendStore {
       register_id: pc.register_id,
       role: 'worker_speaker',
       device_name: input.device_name,
+      alias: null,
       android_id_hash: input.android_id_hash,
       device_secret_enc: null,
       refresh_token_hash: input.refresh_token_hash,
@@ -650,6 +918,10 @@ export class MemoryStore implements BackendStore {
       app_version: null,
       os_info: null,
       last_seen_at: now,
+      is_muted: false,
+      muted_until: null,
+      is_paused: false,
+      paused_until: null,
       is_revoked: false,
       revoked_at: null,
       created_at: now
@@ -1132,12 +1404,23 @@ export class MemoryStore implements BackendStore {
     if (dev) {
       dev.last_seen_at = hb.last_seen_at;
     }
+    const expiresAt = Date.now() + ttlSeconds * 1000;
+    this.deviceHeartbeats.set(hb.device_id, { hb, expiresAt });
     if (hb.role === 'owner_listener') {
-      this.heartbeats.set(`${hb.tenant_id}:${hb.register_id}`, {
-        hb,
-        expiresAt: Date.now() + ttlSeconds * 1000
-      });
+      this.heartbeats.set(`${hb.tenant_id}:${hb.register_id}`, { hb, expiresAt });
     }
+  }
+
+  async getDeviceHeartbeats(deviceIds: string[]): Promise<Map<string, HeartbeatSnapshot>> {
+    const now = Date.now();
+    const out = new Map<string, HeartbeatSnapshot>();
+    for (const id of deviceIds) {
+      const entry = this.deviceHeartbeats.get(id);
+      if (entry && entry.expiresAt > now) {
+        out.set(id, entry.hb);
+      }
+    }
+    return out;
   }
 
   async getOwnerHeartbeat(

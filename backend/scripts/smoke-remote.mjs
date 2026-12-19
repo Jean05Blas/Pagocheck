@@ -129,10 +129,19 @@ async function main() {
 
   console.log(`==> Smoke Remote QA against: ${cfg.baseUrl}`);
 
-  await step('GET /health/ready (Postgres + Redis)', async () => {
+  await step('GET /health/ready (PagoAlert Postgres + Redis)', async () => {
     const res = await apiFetch(cfg.baseUrl, '/health/ready');
     assert.equal(res.status, 200, `Expected 200, got ${res.status}: ${res.raw}`);
+    assert.equal(res.data?.brand, 'PagoAlert');
     return JSON.stringify(res.data);
+  });
+
+  await step('GET /v1/public-config', async () => {
+    const res = await apiFetch(cfg.baseUrl, '/v1/public-config');
+    assert.equal(res.status, 200, `Expected 200, got ${res.status}: ${res.raw}`);
+    assert.equal(res.data?.brand, 'PagoAlert');
+    assert.equal(typeof res.data?.invite_code_required, 'boolean');
+    return `invite_required=${res.data.invite_code_required}`;
   });
 
   const suffix = crypto.randomBytes(4).toString('hex');
@@ -394,11 +403,77 @@ async function main() {
     assert.equal(todayRes.status, 200);
     assert.equal(todayRes.data.today_cents, undefined, 'Worker must never see totals');
     assert.ok(todayRes.data.items.length >= 2);
+    assert.ok(todayRes.data.device_state, 'Missing device_state');
 
     const forbiddenRes = await apiFetch(cfg.baseUrl, '/v1/payments/summary', {
       token: workerSession.access_token
     });
     assert.equal(forbiddenRes.status, 403);
+  });
+
+  await step('Worker controls: Mute (WS muted:true) vs Pause (no WS) vs Unpause', async () => {
+    const muteRes = await apiFetch(cfg.baseUrl, `/v1/devices/${workerSession.device_id}`, {
+      method: 'PATCH',
+      token: ownerWebSession.access_token,
+      headers: { 'X-Owner-Pin': ownerPin },
+      body: { alias: 'Caja Principal', is_muted: true, is_paused: false }
+    });
+    assert.equal(muteRes.status, 200, `Expected 200 mute, got ${muteRes.status}: ${muteRes.raw}`);
+    await waitForWsEvent((m) => m.type === 'device.settings' && m.data?.is_muted === true);
+
+    const mutedPayRes = await apiFetch(cfg.baseUrl, '/v1/payments/ingest', {
+      method: 'POST',
+      token: ownerSession.access_token,
+      hmac: { deviceId: ownerSession.device_id, deviceSecret: ownerSession.device_secret },
+      body: {
+        client_event_id: crypto.randomUUID(),
+        notification_key_hash: sha256Hex(`muted-k-${suffix}`),
+        text_hash: sha256Hex(`muted-t-${suffix}`),
+        content_fingerprint: sha256Hex(`yape|1100|Muted Smoke|`),
+        provider: 'yape',
+        amount_cents: 1100,
+        currency: 'PEN',
+        sender_name: 'Muted Smoke',
+        occurred_at_ms: Date.now()
+      }
+    });
+    assert.equal(mutedPayRes.status, 201);
+    const mutedWs = await waitForWsEvent(
+      (m) => m.type === 'payment.new' && m.data?.id === mutedPayRes.data.payment_id
+    );
+    assert.equal(mutedWs.data.muted, true);
+
+    // Pause worker -> no payment.new arrives
+    const pauseRes = await apiFetch(cfg.baseUrl, `/v1/devices/${workerSession.device_id}`, {
+      method: 'PATCH',
+      token: ownerWebSession.access_token,
+      headers: { 'X-Owner-Pin': ownerPin },
+      body: { is_muted: false, is_paused: true }
+    });
+    assert.equal(pauseRes.status, 200);
+    await waitForWsEvent((m) => m.type === 'device.settings' && m.data?.is_paused === true);
+
+    const beforePausedCount = wsEvents.filter((m) => m.type === 'payment.new').length;
+    const pausedPayRes = await apiFetch(cfg.baseUrl, '/v1/payments/ingest', {
+      method: 'POST',
+      token: ownerSession.access_token,
+      hmac: { deviceId: ownerSession.device_id, deviceSecret: ownerSession.device_secret },
+      body: {
+        client_event_id: crypto.randomUUID(),
+        notification_key_hash: sha256Hex(`paused-k-${suffix}`),
+        text_hash: sha256Hex(`paused-t-${suffix}`),
+        content_fingerprint: sha256Hex(`yape|1200|Paused Smoke|`),
+        provider: 'yape',
+        amount_cents: 1200,
+        currency: 'PEN',
+        sender_name: 'Paused Smoke',
+        occurred_at_ms: Date.now()
+      }
+    });
+    assert.equal(pausedPayRes.status, 201);
+    await new Promise((r) => setTimeout(r, 300));
+    const afterPausedCount = wsEvents.filter((m) => m.type === 'payment.new').length;
+    assert.equal(afterPausedCount, beforePausedCount, 'Paused worker must not receive payment.new');
   });
 
   await step('Revoke worker device (DELETE /v1/devices/:id -> WS revoked)', async () => {

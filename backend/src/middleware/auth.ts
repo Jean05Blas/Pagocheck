@@ -1,7 +1,7 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { AppConfig } from '../config.js';
 import type { BackendStore } from '../store/store.js';
-import type { DeviceRole, JwtClaims } from '../types.js';
+import type { DeviceRole, JwtClaims, TokenRole } from '../types.js';
 import {
   decryptSecret,
   hmacSha256Hex,
@@ -26,6 +26,10 @@ export function createAuthHooks(config: AppConfig, store: BackendStore) {
       claims = verifyAccessToken(token, config.jwtSecret);
     } catch {
       return null;
+    }
+
+    if (claims.role === 'admin_web') {
+      return claims.adm === true ? claims : null;
     }
 
     const revoked =
@@ -61,7 +65,7 @@ export function createAuthHooks(config: AppConfig, store: BackendStore) {
     };
   }
 
-  function requireAnyRole(roles: DeviceRole[]) {
+  function requireAnyRole(roles: TokenRole[]) {
     return async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
       if (!request.auth) {
         return reply.code(401).send({ error: 'Unauthenticated' });
@@ -185,7 +189,9 @@ export function createAuthHooks(config: AppConfig, store: BackendStore) {
     if (authHeader && authHeader.startsWith('Bearer ')) {
       const token = authHeader.slice('Bearer '.length).trim();
       const claims = await verifyClaimsAndRevocation(token);
-      if (claims && (claims.adm === true || claims.sid === true)) {
+      const emailInAdmins =
+        Boolean(claims?.email) && config.adminEmails.includes(claims!.email!.toLowerCase());
+      if (claims && (claims.adm === true || claims.sid === true || emailInAdmins)) {
         request.auth = claims;
         return;
       }

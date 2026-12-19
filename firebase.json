@@ -1,0 +1,16 @@
+{
+  "auth": {
+    "providers": {
+      "emailPassword": true,
+      "googleSignIn": {
+        "oAuthBrandDisplayName": "PagoAlert",
+        "supportEmail": "leo123bp@gmail.com",
+        "authorizedRedirectUris": [
+          "https://pagocheckv1.firebaseapp.com/__/auth/handler",
+          "https://yapevoz-api-7cic.onrender.com",
+          "http://localhost"
+        ]
+      }
+    }
+  }
+}

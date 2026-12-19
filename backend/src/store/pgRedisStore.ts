@@ -37,8 +37,12 @@ import type {
   IngestPaymentInput,
   IngestPaymentResult,
   OwnerSummaryResult,
+  PatchDeviceControlsInput,
   ReadinessResult,
+  ReconnectOwnerListenerInput,
   RegexBundle,
+  RegisterOwnerFirebaseInput,
+  RegisterOwnerFirebaseResult,
   RegisterOwnerInput,
   RegisterOwnerResult,
   UpdateSubscriptionInput,
@@ -186,6 +190,7 @@ export class PostgresRedisStore implements BackendStore {
       register_id: String(row.register_id),
       role: row.role as Device['role'],
       device_name: String(row.device_name),
+      alias: row.alias ? String(row.alias) : null,
       android_id_hash: String(row.android_id_hash),
       device_secret_enc: row.device_secret_enc ? String(row.device_secret_enc) : null,
       refresh_token_hash: row.refresh_token_hash ? String(row.refresh_token_hash) : null,
@@ -193,6 +198,10 @@ export class PostgresRedisStore implements BackendStore {
       app_version: row.app_version ? String(row.app_version) : null,
       os_info: row.os_info ? String(row.os_info) : null,
       last_seen_at: row.last_seen_at ? new Date(String(row.last_seen_at)).toISOString() : null,
+      is_muted: Boolean(row.is_muted),
+      muted_until: row.muted_until ? new Date(String(row.muted_until)).toISOString() : null,
+      is_paused: Boolean(row.is_paused),
+      paused_until: row.paused_until ? new Date(String(row.paused_until)).toISOString() : null,
       is_revoked: Boolean(row.is_revoked),
       revoked_at: row.revoked_at ? new Date(String(row.revoked_at)).toISOString() : null,
       created_at: new Date(String(row.created_at)).toISOString()
@@ -247,9 +256,18 @@ export class PostgresRedisStore implements BackendStore {
         const register = rRes.rows[0] as Register;
 
         const uRes = await client.query(
-          `INSERT INTO users (tenant_id, role, phone, pin_hash, is_superadmin)
-           VALUES ($1, 'owner', $2, $3, $4) RETURNING *`,
-          [tenant.id, input.owner_phone, input.pin_hash, Boolean(input.is_superadmin)]
+          `INSERT INTO users (tenant_id, role, phone, email, firebase_uid, auth_provider, display_name, pin_hash, is_superadmin)
+           VALUES ($1, 'owner', $2, $3, $4, $5, $6, $7, $8) RETURNING *`,
+          [
+            tenant.id,
+            input.owner_phone,
+            input.email ?? null,
+            input.firebase_uid ?? null,
+            input.auth_provider ?? 'legacy_phone',
+            input.display_name ?? null,
+            input.pin_hash,
+            Boolean(input.is_superadmin)
+          ]
         );
         const user = uRes.rows[0] as User;
 
@@ -278,6 +296,104 @@ export class PostgresRedisStore implements BackendStore {
         const conflict = new Error('El número de teléfono ya se encuentra registrado') as Error & {
           statusCode?: number;
         };
+        conflict.statusCode = 409;
+        throw conflict;
+      }
+      throw err;
+    }
+  }
+
+  async registerOwnerFirebase(
+    input: RegisterOwnerFirebaseInput
+  ): Promise<RegisterOwnerFirebaseResult> {
+    try {
+      return await this.withSystemTx(async (client) => {
+        const tRes = await client.query(
+          `INSERT INTO tenants (business_name, owner_phone, status)
+           VALUES ($1, $2, 'onboarding') RETURNING *`,
+          [input.business_name, input.owner_phone]
+        );
+        const tenant = this.mapTenant(tRes.rows[0]);
+
+        const bRes = await client.query(
+          `INSERT INTO branches (tenant_id, name, timezone, is_default)
+           VALUES ($1, 'Principal', 'America/Lima', true) RETURNING *`,
+          [tenant.id]
+        );
+        const branch = bRes.rows[0] as Branch;
+
+        const rRes = await client.query(
+          `INSERT INTO registers (tenant_id, branch_id, name, is_default)
+           VALUES ($1, $2, 'Caja 1', true) RETURNING *`,
+          [tenant.id, branch.id]
+        );
+        const register = rRes.rows[0] as Register;
+
+        const uRes = await client.query(
+          `INSERT INTO users (tenant_id, role, phone, email, firebase_uid, auth_provider, display_name, pin_hash, is_superadmin)
+           VALUES ($1, 'owner', $2, $3, $4, $5, $6, $7, $8) RETURNING *`,
+          [
+            tenant.id,
+            input.owner_phone,
+            input.email,
+            input.firebase_uid,
+            input.auth_provider,
+            input.display_name,
+            input.pin_hash,
+            input.is_superadmin
+          ]
+        );
+        const user = uRes.rows[0] as User;
+
+        if (input.client_type === 'android') {
+          const dRes = await client.query(
+            `INSERT INTO devices (
+              tenant_id, branch_id, register_id, role, device_name,
+              android_id_hash, device_secret_enc, refresh_token_hash, last_seen_at
+            ) VALUES ($1, $2, $3, 'owner_listener', $4, $5, $6, $7, NOW()) RETURNING *`,
+            [
+              tenant.id,
+              branch.id,
+              register.id,
+              input.device_name ?? 'Android Dueño',
+              input.android_id_hash ?? crypto.randomUUID(),
+              input.device_secret_enc ?? null,
+              input.refresh_token_hash
+            ]
+          );
+          return { tenant, branch, register, user, device: this.mapDevice(dRes.rows[0]) };
+        }
+
+        const wsRes = await client.query(
+          `INSERT INTO web_sessions (tenant_id, branch_id, register_id, user_id, refresh_token_hash)
+           VALUES ($1, $2, $3, $4, $5) RETURNING *`,
+          [tenant.id, branch.id, register.id, user.id, input.refresh_token_hash]
+        );
+        const r = wsRes.rows[0];
+        const web_session: WebSession = {
+          id: String(r.id),
+          tenant_id: String(r.tenant_id),
+          branch_id: String(r.branch_id),
+          register_id: String(r.register_id),
+          user_id: String(r.user_id),
+          refresh_token_hash: r.refresh_token_hash ? String(r.refresh_token_hash) : null,
+          is_revoked: Boolean(r.is_revoked),
+          revoked_at: null,
+          last_seen_at: r.last_seen_at ? new Date(String(r.last_seen_at)).toISOString() : null,
+          created_at: new Date(String(r.created_at)).toISOString()
+        };
+        return { tenant, branch, register, user, web_session };
+      });
+    } catch (err: unknown) {
+      const pgErr = err as { code?: string; constraint?: string };
+      if (pgErr.code === '23505') {
+        const msg =
+          pgErr.constraint?.includes('email')
+            ? 'Este correo ya tiene un negocio registrado'
+            : pgErr.constraint?.includes('firebase_uid')
+              ? 'Esta cuenta ya tiene un negocio registrado'
+              : 'Este número de celular ya está registrado';
+        const conflict = new Error(msg) as Error & { statusCode?: number };
         conflict.statusCode = 409;
         throw conflict;
       }
@@ -478,6 +594,109 @@ export class PostgresRedisStore implements BackendStore {
     });
   }
 
+  async patchDeviceControls(
+    tenantId: string,
+    deviceId: string,
+    patch: PatchDeviceControlsInput
+  ): Promise<Device | null> {
+    return this.withTenantTx(tenantId, async (client) => {
+      const curRes = await client.query(
+        'SELECT * FROM devices WHERE id = $1 AND tenant_id = $2 AND is_revoked = false FOR UPDATE',
+        [deviceId, tenantId]
+      );
+      if (curRes.rows.length === 0) return null;
+      const cur = this.mapDevice(curRes.rows[0]);
+
+      const nextAlias = patch.alias !== undefined ? patch.alias : cur.alias;
+      const nextIsMuted = patch.is_muted !== undefined ? patch.is_muted : cur.is_muted;
+      const nextMutedUntil = patch.muted_until !== undefined ? patch.muted_until : cur.muted_until;
+      const nextIsPaused = patch.is_paused !== undefined ? patch.is_paused : cur.is_paused;
+      const nextPausedUntil =
+        patch.paused_until !== undefined ? patch.paused_until : cur.paused_until;
+
+      const updRes = await client.query(
+        `UPDATE devices
+         SET alias = $3, is_muted = $4, muted_until = $5, is_paused = $6, paused_until = $7
+         WHERE id = $1 AND tenant_id = $2
+         RETURNING *`,
+        [
+          deviceId,
+          tenantId,
+          nextAlias,
+          nextIsMuted,
+          nextMutedUntil,
+          nextIsPaused,
+          nextPausedUntil
+        ]
+      );
+      return this.mapDevice(updRes.rows[0]);
+    });
+  }
+
+  async reconnectOrReplaceOwnerListener(
+    input: ReconnectOwnerListenerInput
+  ): Promise<{ device: Device; revoked_device_ids: string[] }> {
+    const result = await this.withTenantTx(input.tenant_id, async (client) => {
+      const existingRes = await client.query(
+        `SELECT * FROM devices
+         WHERE tenant_id = $1 AND role = 'owner_listener' AND is_revoked = false
+         ORDER BY created_at DESC FOR UPDATE`,
+        [input.tenant_id]
+      );
+      const existing = existingRes.rows.map((r) => this.mapDevice(r));
+
+      const sameDevice = !input.replace_listener
+        ? existing.find((d) => d.android_id_hash === input.android_id_hash)
+        : undefined;
+
+      if (sameDevice) {
+        const updRes = await client.query(
+          `UPDATE devices
+           SET device_name = $2, device_secret_enc = $3, refresh_token_hash = $4, last_seen_at = NOW()
+           WHERE id = $1 RETURNING *`,
+          [
+            sameDevice.id,
+            input.device_name,
+            input.device_secret_enc,
+            input.refresh_token_hash
+          ]
+        );
+        return { device: this.mapDevice(updRes.rows[0]), revoked_device_ids: [] as string[] };
+      }
+
+      const revokedIds = existing.map((d) => d.id);
+      if (revokedIds.length > 0) {
+        await client.query(
+          `UPDATE devices SET is_revoked = true, revoked_at = NOW()
+           WHERE id = ANY($1::uuid[]) AND tenant_id = $2`,
+          [revokedIds, input.tenant_id]
+        );
+      }
+
+      const insRes = await client.query(
+        `INSERT INTO devices (
+          tenant_id, branch_id, register_id, role, device_name,
+          android_id_hash, device_secret_enc, refresh_token_hash, last_seen_at
+        ) VALUES ($1, $2, $3, 'owner_listener', $4, $5, $6, $7, NOW()) RETURNING *`,
+        [
+          input.tenant_id,
+          input.branch_id,
+          input.register_id,
+          input.device_name,
+          input.android_id_hash,
+          input.device_secret_enc,
+          input.refresh_token_hash
+        ]
+      );
+      return { device: this.mapDevice(insRes.rows[0]), revoked_device_ids: revokedIds };
+    });
+
+    for (const rid of result.revoked_device_ids) {
+      await this.redis.setex(`revoked:dev:${rid}`, 86400 * 30, '1');
+    }
+    return result;
+  }
+
   async revokeDevice(tenantId: string, deviceId: string): Promise<Device | null> {
     const device = await this.withTenantTx(tenantId, async (client) => {
       const res = await client.query(
@@ -518,6 +737,17 @@ export class PostgresRedisStore implements BackendStore {
     });
   }
 
+  async getActiveWorkersForRegister(tenantId: string, registerId: string): Promise<Device[]> {
+    return this.withTenantTx(tenantId, async (client) => {
+      const res = await client.query(
+        `SELECT * FROM devices
+         WHERE tenant_id = $1 AND register_id = $2 AND role = 'worker_speaker' AND is_revoked = false`,
+        [tenantId, registerId]
+      );
+      return res.rows.map((r) => this.mapDevice(r));
+    });
+  }
+
   async getActiveWorkerFcmTokens(tenantId: string, registerId: string): Promise<string[]> {
     return this.withTenantTx(tenantId, async (client) => {
       const res = await client.query(
@@ -551,6 +781,66 @@ export class PostgresRedisStore implements BackendStore {
         `SELECT * FROM users WHERE phone = $1 AND role = 'owner' AND status = 'active' LIMIT 1`,
         [phone]
       );
+      if (uRes.rows.length === 0) return null;
+      const user = uRes.rows[0] as User;
+
+      const tRes = await client.query('SELECT * FROM tenants WHERE id = $1', [user.tenant_id]);
+      if (tRes.rows.length === 0) return null;
+      const tenant = this.mapTenant(tRes.rows[0]);
+
+      const bRes = await client.query(
+        'SELECT id FROM branches WHERE tenant_id = $1 AND is_default = true LIMIT 1',
+        [tenant.id]
+      );
+      const rRes = await client.query(
+        'SELECT id FROM registers WHERE tenant_id = $1 AND is_default = true LIMIT 1',
+        [tenant.id]
+      );
+      if (bRes.rows.length === 0 || rRes.rows.length === 0) return null;
+
+      return {
+        user,
+        tenant,
+        branch_id: String(bRes.rows[0].id),
+        register_id: String(rRes.rows[0].id)
+      };
+    });
+  }
+
+  async findOwnerByFirebaseOrEmail(
+    firebaseUid: string,
+    email: string | null,
+    authProvider?: string,
+    displayName?: string | null
+  ): Promise<{
+    user: User;
+    tenant: Tenant;
+    branch_id: string;
+    register_id: string;
+  } | null> {
+    return this.withSystemTx(async (client) => {
+      let uRes = await client.query(
+        `SELECT * FROM users WHERE firebase_uid = $1 AND role = 'owner' AND status = 'active' LIMIT 1`,
+        [firebaseUid]
+      );
+      if (uRes.rows.length === 0 && email) {
+        uRes = await client.query(
+          `SELECT * FROM users WHERE LOWER(email) = LOWER($1) AND role = 'owner' AND status = 'active' LIMIT 1`,
+          [email]
+        );
+        if (uRes.rows.length > 0) {
+          const matchedUser = uRes.rows[0] as User;
+          await client.query(
+            `UPDATE users
+             SET firebase_uid = COALESCE(firebase_uid, $2),
+                 auth_provider = CASE WHEN auth_provider = 'legacy_phone' THEN COALESCE($3, auth_provider) ELSE auth_provider END,
+                 display_name = COALESCE(display_name, $4)
+             WHERE id = $1`,
+            [matchedUser.id, firebaseUid, authProvider ?? null, displayName ?? null]
+          );
+          uRes = await client.query('SELECT * FROM users WHERE id = $1', [matchedUser.id]);
+        }
+      }
       if (uRes.rows.length === 0) return null;
       const user = uRes.rows[0] as User;
 
@@ -615,10 +905,12 @@ export class PostgresRedisStore implements BackendStore {
   async getWebSessionByRefreshTokenHash(refreshTokenHash: string): Promise<{
     session: WebSession;
     is_superadmin: boolean;
+    email: string | null;
+    owner_phone: string | null;
   } | null> {
     return this.withSystemTx(async (client) => {
       const res = await client.query(
-        `SELECT ws.*, u.is_superadmin FROM web_sessions ws
+        `SELECT ws.*, u.is_superadmin, u.email, u.phone AS owner_phone FROM web_sessions ws
          JOIN users u ON u.id = ws.user_id
          WHERE ws.refresh_token_hash = $1 LIMIT 1`,
         [refreshTokenHash]
@@ -638,7 +930,9 @@ export class PostgresRedisStore implements BackendStore {
           last_seen_at: r.last_seen_at ? new Date(String(r.last_seen_at)).toISOString() : null,
           created_at: new Date(String(r.created_at)).toISOString()
         },
-        is_superadmin: Boolean(r.is_superadmin)
+        is_superadmin: Boolean(r.is_superadmin),
+        email: r.email ? String(r.email) : null,
+        owner_phone: r.owner_phone ? String(r.owner_phone) : null
       };
     });
   }
@@ -1207,20 +1501,38 @@ export class PostgresRedisStore implements BackendStore {
   }
 
   async upsertHeartbeat(hb: HeartbeatSnapshot, ttlSeconds = 210): Promise<void> {
-    await this.withTenantTx(hb.tenant_id, async (client) => {
-      await client.query('UPDATE devices SET last_seen_at = $2 WHERE id = $1 AND tenant_id = $3', [
-        hb.device_id,
-        hb.last_seen_at,
-        hb.tenant_id
-      ]);
-    });
+    if (hb.role !== 'owner_web') {
+      await this.withTenantTx(hb.tenant_id, async (client) => {
+        await client.query('UPDATE devices SET last_seen_at = $2 WHERE id = $1 AND tenant_id = $3', [
+          hb.device_id,
+          hb.last_seen_at,
+          hb.tenant_id
+        ]);
+      });
+    }
+    const serialized = JSON.stringify(hb);
+    await this.redis.setex(`hb:device:${hb.device_id}`, ttlSeconds, serialized);
     if (hb.role === 'owner_listener') {
       await this.redis.setex(
         `hb:owner:${hb.tenant_id}:${hb.register_id}`,
         ttlSeconds,
-        JSON.stringify(hb)
+        serialized
       );
     }
+  }
+
+  async getDeviceHeartbeats(deviceIds: string[]): Promise<Map<string, HeartbeatSnapshot>> {
+    const out = new Map<string, HeartbeatSnapshot>();
+    if (deviceIds.length === 0) return out;
+    const keys = deviceIds.map((id) => `hb:device:${id}`);
+    const values = await this.redis.mget(keys);
+    for (let i = 0; i < deviceIds.length; i++) {
+      const raw = values[i];
+      if (raw) {
+        out.set(deviceIds[i], JSON.parse(raw) as HeartbeatSnapshot);
+      }
+    }
+    return out;
   }
 
   async getOwnerHeartbeat(

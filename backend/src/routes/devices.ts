@@ -2,12 +2,22 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { AppConfig } from '../config.js';
 import type { createAuthHooks } from '../middleware/auth.js';
-import type { RealtimeService } from '../services/realtimeService.js';
+import { RealtimeService } from '../services/realtimeService.js';
 import type { BackendStore } from '../store/store.js';
 import { generatePairingCode, sha256Hex } from '../utils/crypto.js';
+import { computeHeartbeatStatus } from '../utils/time.js';
 
 const pairingBodySchema = z.object({
   pin: z.string().regex(/^\d{4}$/)
+});
+
+const patchDeviceControlsSchema = z.object({
+  pin: z.string().regex(/^\d{4}$/).optional(),
+  alias: z.string().trim().max(80).nullable().optional(),
+  is_muted: z.boolean().optional(),
+  muted_until: z.string().datetime().nullable().optional(),
+  is_paused: z.boolean().optional(),
+  paused_until: z.string().datetime().nullable().optional()
 });
 
 const patchSettingsSchema = z.object({
@@ -96,17 +106,121 @@ export async function registerDeviceRoutes(
     { preHandler: [auth.authenticateJwt, anyOwner] },
     async (request) => {
       const devices = await store.listDevicesByTenant(request.auth!.tid);
+      const hbMap = await store.getDeviceHeartbeats(devices.map((d) => d.id));
+      const nowMs = Date.now();
+
       return {
-        devices: devices.map((d) => ({
-          id: d.id,
-          role: d.role,
-          device_name: d.device_name,
-          last_seen_at: d.last_seen_at,
-          is_revoked: d.is_revoked,
-          revoked_at: d.revoked_at,
-          created_at: d.created_at
-        }))
+        devices: devices.map((d) => {
+          const hb = hbMap.get(d.id) ?? null;
+          return {
+            id: d.id,
+            role: d.role,
+            device_name: d.device_name,
+            alias: d.alias,
+            is_muted: d.is_muted,
+            muted_until: d.muted_until,
+            is_paused: d.is_paused,
+            paused_until: d.paused_until,
+            last_seen_at: d.last_seen_at,
+            is_revoked: d.is_revoked,
+            revoked_at: d.revoked_at,
+            created_at: d.created_at,
+            heartbeat: {
+              status: computeHeartbeatStatus(hb, nowMs),
+              battery_pct: hb ? hb.battery_pct : null,
+              network_type: hb ? hb.network_type : null,
+              nls_connected: hb ? hb.nls_connected : null,
+              volume_zero: hb?.volume_zero ?? null,
+              bt_connected: hb?.bt_connected ?? null,
+              last_heartbeat_at: hb ? hb.last_seen_at : null
+            }
+          };
+        })
       };
+    }
+  );
+
+  app.patch(
+    '/v1/devices/:id',
+    {
+      preHandler: [
+        auth.authenticateJwt,
+        anyOwner,
+        auth.verifyHmacIfListener,
+        auth.verifyOwnerPin
+      ]
+    },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const parsed = patchDeviceControlsSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.code(400).send({ error: 'Validation error', details: parsed.error.flatten() });
+      }
+      const claims = request.auth!;
+      const target = await store.getDeviceById(id);
+      if (!target || target.tenant_id !== claims.tid || target.is_revoked) {
+        return reply.code(404).send({ error: 'Device not found or already revoked' });
+      }
+      if (
+        target.role !== 'worker_speaker' &&
+        (parsed.data.is_muted !== undefined ||
+          parsed.data.muted_until !== undefined ||
+          parsed.data.is_paused !== undefined ||
+          parsed.data.paused_until !== undefined)
+      ) {
+        return reply.code(400).send({
+          error: 'Solo se puede silenciar o pausar dispositivos de trabajador'
+        });
+      }
+
+      const updated = await store.patchDeviceControls(claims.tid, id, {
+        alias: parsed.data.alias,
+        is_muted: parsed.data.is_muted,
+        muted_until: parsed.data.muted_until,
+        is_paused: parsed.data.is_paused,
+        paused_until: parsed.data.paused_until
+      });
+      if (!updated) {
+        return reply.code(404).send({ error: 'Device not found or already revoked' });
+      }
+
+      const settingsPayload = {
+        device_id: updated.id,
+        alias: updated.alias,
+        is_muted: updated.is_muted,
+        muted_until: updated.muted_until,
+        is_paused: updated.is_paused,
+        paused_until: updated.paused_until
+      };
+
+      await realtime.publishToDevice(updated.id, {
+        type: 'device.settings',
+        emitted_at: Date.now(),
+        data: settingsPayload
+      });
+
+      await store.addAuditLog({
+        tenant_id: claims.tid,
+        actor_type: claims.role === 'owner_web' ? 'owner' : 'device',
+        actor_id: claims.uid ?? claims.sub,
+        action: 'device.controls_updated',
+        metadata: settingsPayload,
+        ip: request.ip
+      });
+
+      return reply.send({
+        device: {
+          id: updated.id,
+          role: updated.role,
+          device_name: updated.device_name,
+          alias: updated.alias,
+          is_muted: updated.is_muted,
+          muted_until: updated.muted_until,
+          is_paused: updated.is_paused,
+          paused_until: updated.paused_until,
+          is_revoked: updated.is_revoked
+        }
+      });
     }
   );
 
@@ -219,22 +333,24 @@ export async function registerDeviceRoutes(
       }
       const claims = request.auth!;
       const nowMs = Date.now();
-      await store.upsertHeartbeat(
-        {
-          device_id: claims.sub,
-          tenant_id: claims.tid,
-          register_id: claims.rid,
-          role: claims.role,
-          battery_pct: parsed.data.battery_pct,
-          network_type: parsed.data.network_type,
-          nls_connected: parsed.data.nls_connected,
-          volume_zero: parsed.data.volume_zero,
-          bt_connected: parsed.data.bt_connected,
-          last_seen_at: new Date(nowMs).toISOString(),
-          last_seen_ms: nowMs
-        },
-        210
-      );
+      if (claims.role === 'owner_listener' || claims.role === 'worker_speaker') {
+        await store.upsertHeartbeat(
+          {
+            device_id: claims.sub,
+            tenant_id: claims.tid,
+            register_id: claims.rid,
+            role: claims.role,
+            battery_pct: parsed.data.battery_pct,
+            network_type: parsed.data.network_type,
+            nls_connected: parsed.data.nls_connected,
+            volume_zero: parsed.data.volume_zero,
+            bt_connected: parsed.data.bt_connected,
+            last_seen_at: new Date(nowMs).toISOString(),
+            last_seen_ms: nowMs
+          },
+          210
+        );
+      }
 
       if (claims.role === 'owner_listener') {
         const nextStatus = parsed.data.nls_connected ? 'online' : 'listener_down';

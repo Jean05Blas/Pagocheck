@@ -37,6 +37,10 @@ export class RealtimeService {
     return `tenant:${tenantId}:reg:${registerId}`;
   }
 
+  static webRegisterChannel(tenantId: string, registerId: string): string {
+    return `web:${tenantId}:reg:${registerId}`;
+  }
+
   static deviceChannel(deviceId: string): string {
     return `device:${deviceId}`;
   }
@@ -110,7 +114,11 @@ export class RealtimeService {
 
     const regChan = RealtimeService.registerChannel(params.tenantId, params.registerId);
     const devChan = RealtimeService.deviceChannel(params.deviceId);
-    for (const chan of [regChan, devChan]) {
+    const channels = [regChan, devChan];
+    if (params.role === 'owner_web') {
+      channels.push(RealtimeService.webRegisterChannel(params.tenantId, params.registerId));
+    }
+    for (const chan of channels) {
       const chanSet = this.socketsByChannel.get(chan) ?? new Set<SocketMeta>();
       chanSet.add(meta);
       this.socketsByChannel.set(chan, chanSet);
@@ -123,7 +131,7 @@ export class RealtimeService {
     const cleanup = () => {
       devSet.delete(meta);
       if (devSet.size === 0) this.socketsByDevice.delete(params.deviceId);
-      for (const chan of [regChan, devChan]) {
+      for (const chan of channels) {
         const chanSet = this.socketsByChannel.get(chan);
         if (chanSet) {
           chanSet.delete(meta);
@@ -170,6 +178,14 @@ export class RealtimeService {
     msg: RealtimeMessage
   ): Promise<void> {
     await this.store.publishRealtime(RealtimeService.registerChannel(tenantId, registerId), msg);
+  }
+
+  async publishToWebRegister(
+    tenantId: string,
+    registerId: string,
+    msg: RealtimeMessage
+  ): Promise<void> {
+    await this.store.publishRealtime(RealtimeService.webRegisterChannel(tenantId, registerId), msg);
   }
 
   async publishToDevice(deviceId: string, msg: RealtimeMessage): Promise<void> {

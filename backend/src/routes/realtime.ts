@@ -28,6 +28,11 @@ export async function registerRealtimeRoutes(
       return;
     }
 
+    if (claims.role === 'admin_web') {
+      socket.close(4001, 'Admin token cannot open tenant realtime socket');
+      return;
+    }
+
     const revoked =
       claims.role === 'owner_web'
         ? await store.isWebSessionRevoked(claims.sub)
@@ -45,9 +50,10 @@ export async function registerRealtimeRoutes(
     });
 
     // Push immediate state snapshots upon connecting
-    const [hb, tenant] = await Promise.all([
+    const [hb, tenant, device] = await Promise.all([
       store.getOwnerHeartbeat(claims.tid, claims.rid),
-      store.getTenantById(claims.tid)
+      store.getTenantById(claims.tid),
+      claims.role === 'worker_speaker' ? store.getDeviceById(claims.sub) : Promise.resolve(null)
     ]);
 
     const hbStatus = computeHeartbeatStatus(hb);
@@ -61,6 +67,23 @@ export async function registerRealtimeRoutes(
         }
       })
     );
+
+    if (device) {
+      socket.send(
+        JSON.stringify({
+          type: 'device.settings',
+          emitted_at: Date.now(),
+          data: {
+            device_id: device.id,
+            alias: device.alias,
+            is_muted: device.is_muted,
+            muted_until: device.muted_until,
+            is_paused: device.is_paused,
+            paused_until: device.paused_until
+          }
+        })
+      );
+    }
 
     if (tenant && tenant.status === 'suspended') {
       socket.send(

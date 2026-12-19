@@ -1,5 +1,6 @@
 export type TenantStatus = 'onboarding' | 'trial' | 'active' | 'past_due' | 'suspended';
 export type DeviceRole = 'owner_listener' | 'worker_speaker' | 'owner_web';
+export type TokenRole = DeviceRole | 'admin_web';
 export type PaymentStatus =
   | 'confirmed'
   | 'suppressed_expired'
@@ -56,6 +57,10 @@ export interface User {
   tenant_id: string;
   role: 'owner' | 'manager';
   phone: string;
+  email: string | null;
+  firebase_uid: string | null;
+  auth_provider: string;
+  display_name: string | null;
   pin_hash: string;
   is_superadmin: boolean;
   status: 'active' | 'disabled';
@@ -82,6 +87,7 @@ export interface Device {
   register_id: string;
   role: DeviceRole;
   device_name: string;
+  alias: string | null;
   android_id_hash: string;
   device_secret_enc: string | null;
   refresh_token_hash: string | null;
@@ -89,6 +95,10 @@ export interface Device {
   app_version: string | null;
   os_info: string | null;
   last_seen_at: string | null;
+  is_muted: boolean;
+  muted_until: string | null;
+  is_paused: boolean;
+  paused_until: string | null;
   is_revoked: boolean;
   revoked_at: string | null;
   created_at: string;
@@ -191,12 +201,13 @@ export interface HeartbeatSnapshot {
 }
 
 export interface JwtClaims {
-  sub: string; // device_id or web_session_id
+  sub: string; // device_id, web_session_id, or admin uid
   tid: string; // tenant_id
   bid: string; // branch_id
   rid: string; // register_id
-  role: DeviceRole;
+  role: TokenRole;
   uid?: string; // user_id for owner_web
+  email?: string;
   sid?: boolean; // is_superadmin
   adm?: boolean; // admin_unlock short-lived authorization
   jti: string;
@@ -207,6 +218,7 @@ export type RealtimeEventType =
   | 'payment.grouped_summary'
   | 'owner.status'
   | 'subscription.status'
+  | 'device.settings'
   | 'device.revoked';
 
 export interface RealtimeMessage {

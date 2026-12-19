@@ -13,6 +13,10 @@ import { registerPaymentRoutes } from './routes/payments.js';
 import { registerRealtimeRoutes } from './routes/realtime.js';
 import { registerRegexRoutes } from './routes/regex.js';
 import { FirebaseFcmSender, type FcmSender } from './services/fcmService.js';
+import {
+  FirebaseAdminTokenVerifier,
+  type FirebaseTokenVerifier
+} from './services/firebaseAuthService.js';
 import { RealtimeService } from './services/realtimeService.js';
 import { SubscriptionWatchdog } from './services/subscriptionWatchdog.js';
 import { MemoryStore } from './store/memoryStore.js';
@@ -23,6 +27,7 @@ export interface BuildAppOptions {
   config?: Partial<AppConfig>;
   store?: BackendStore;
   fcm?: FcmSender;
+  firebaseVerifier?: FirebaseTokenVerifier;
   logger?: boolean;
 }
 
@@ -49,6 +54,10 @@ const MIME_TYPES: Record<string, string> = {
   '.txt': 'text/plain; charset=utf-8'
 };
 
+export function sanitizeUrlForLogs(rawUrl: string): string {
+  return rawUrl.replace(/([?&]token=)[^&]+/gi, '$1[REDACTED]');
+}
+
 export async function buildApp(options: BuildAppOptions = {}): Promise<AppContext> {
   const config = loadConfig(options.config);
   const app = Fastify({
@@ -62,7 +71,16 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<AppContex
               'req.headers["x-admin-key"]',
               'req.headers["x-owner-pin"]',
               'req.headers["x-signature"]'
-            ]
+            ],
+            serializers: {
+              req(req) {
+                return {
+                  method: req.method,
+                  url: sanitizeUrlForLogs(req.url),
+                  remoteAddress: req.ip
+                };
+              }
+            }
           }
   });
 
@@ -114,6 +132,13 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<AppContex
   await store.init();
 
   const fcm = options.fcm ?? new FirebaseFcmSender(config.firebaseServiceAccountJson, app.log);
+  const firebaseVerifier =
+    options.firebaseVerifier ??
+    new FirebaseAdminTokenVerifier({
+      serviceAccountJson: config.firebaseServiceAccountJson,
+      projectId: config.firebaseProjectId
+    });
+
   const realtime = new RealtimeService(store, config.heartbeatSweepMs);
   await realtime.start();
 
@@ -129,6 +154,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<AppContex
   const auth = createAuthHooks(config, store);
 
   app.get('/health', async () => ({
+    brand: 'PagoAlert',
     status: 'ok',
     storage: config.storageDriver,
     timestamp: new Date().toISOString()
@@ -138,19 +164,28 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<AppContex
     const readiness = await store.checkReady();
     if (!readiness.ok) {
       return reply.code(503).send({
+        brand: 'PagoAlert',
         status: 'not_ready',
         ...readiness,
         timestamp: new Date().toISOString()
       });
     }
     return reply.send({
+      brand: 'PagoAlert',
       status: 'ready',
       ...readiness,
       timestamp: new Date().toISOString()
     });
   });
 
-  await registerAuthRoutes(app, config, store, auth);
+  app.get('/v1/public-config', async () => ({
+    brand: 'PagoAlert',
+    invite_code_required: Boolean(config.ownerInviteCode),
+    firebase: config.firebaseWebConfig,
+    terms_version: '2026-12-v1'
+  }));
+
+  await registerAuthRoutes(app, config, store, realtime, firebaseVerifier, auth);
   await registerDeviceRoutes(app, config, store, realtime, auth);
   await registerPaymentRoutes(app, config, store, realtime, fcm, auth);
   await registerRegexRoutes(app, store, auth);
@@ -191,7 +226,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<AppContex
           return reply.send(content);
         }
       } catch {
-        // Fall back to SPA index.html
+        // Fall back to SPA index.html (including /admin and other SPA routes)
       }
 
       try {

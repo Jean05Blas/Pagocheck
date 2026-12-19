@@ -5,6 +5,7 @@ import type { createAuthHooks } from '../middleware/auth.js';
 import type { RealtimeService } from '../services/realtimeService.js';
 import type { BackendStore } from '../store/store.js';
 import { hashPin } from '../utils/crypto.js';
+import { normalizePeruPhone } from '../utils/phone.js';
 import { testNotificationAgainstPattern, validateRe2Pattern } from '../utils/regexEngine.js';
 
 const createTenantSchema = z.object({
@@ -62,9 +63,11 @@ export async function registerAdminRoutes(
       return reply.code(400).send({ error: 'Validation error', details: parsed.error.flatten() });
     }
     try {
+      const normalizedPhone = normalizePeruPhone(parsed.data.owner_phone);
+      const actorId = request.auth?.email ?? request.auth?.sub ?? 'pilot_admin';
       const tenant = await store.createTenantAdmin({
         business_name: parsed.data.business_name,
-        owner_phone: parsed.data.owner_phone.replace(/\s+/g, ''),
+        owner_phone: normalizedPhone,
         doc_number: parsed.data.doc_number ?? null,
         pin_hash: parsed.data.pin ? hashPin(parsed.data.pin) : undefined,
         status: parsed.data.status ?? 'onboarding'
@@ -73,7 +76,7 @@ export async function registerAdminRoutes(
       await store.addAuditLog({
         tenant_id: tenant.id,
         actor_type: 'admin',
-        actor_id: 'pilot_admin',
+        actor_id: actorId,
         action: 'admin.tenant_created',
         metadata: { business_name: tenant.business_name, status: tenant.status },
         ip: request.ip
@@ -107,10 +110,11 @@ export async function registerAdminRoutes(
         return reply.code(404).send({ error: 'Tenant not found' });
       }
 
+      const actorId = request.auth?.email ?? request.auth?.sub ?? 'pilot_admin';
       await store.addAuditLog({
         tenant_id: id,
         actor_type: 'admin',
-        actor_id: 'pilot_admin',
+        actor_id: actorId,
         action: `subscription.${parsed.data.action}`,
         metadata: {
           days: parsed.data.days ?? 30,
@@ -161,10 +165,11 @@ export async function registerAdminRoutes(
         pattern: check.normalizedPattern
       });
 
+      const actorId = request.auth?.email ?? request.auth?.sub ?? 'pilot_admin';
       await store.addAuditLog({
         tenant_id: null,
         actor_type: 'admin',
-        actor_id: 'pilot_admin',
+        actor_id: actorId,
         action: 'regex.published',
         metadata: {
           rule_id: rule.id,

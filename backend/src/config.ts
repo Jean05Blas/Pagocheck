@@ -4,6 +4,24 @@ if (!process.env.VITEST) {
   dotenv.config();
 }
 
+export interface FirebaseWebClientConfig {
+  apiKey: string;
+  authDomain: string;
+  projectId: string;
+  storageBucket: string;
+  messagingSenderId: string;
+  appId: string;
+}
+
+const DEFAULT_FIREBASE_WEB_CONFIG: FirebaseWebClientConfig = {
+  apiKey: 'AIzaSyDSb35BCEJys0lKgZziNr4pMmsyEZkbLcs',
+  authDomain: 'pagocheckv1.firebaseapp.com',
+  projectId: 'pagocheckv1',
+  storageBucket: 'pagocheckv1.firebasestorage.app',
+  messagingSenderId: '1058887186520',
+  appId: '1:1058887186520:web:97211a2d9c36c36d92b22d'
+};
+
 export interface AppConfig {
   port: number;
   host: string;
@@ -22,13 +40,44 @@ export interface AppConfig {
   adminApiKey: string;
   ownerInviteCode?: string;
   adminOwnerPhones: string[];
+  adminEmails: string[];
   corsOrigins: string[];
   firebaseServiceAccountJson?: string;
+  firebaseProjectId: string;
+  firebaseWebConfig: FirebaseWebClientConfig | null;
   trialDays: number;
   graceHours: number;
   maxWorkersPerTenant: number;
   heartbeatSweepMs: number;
   subscriptionSweepMs: number;
+}
+
+function loadFirebaseWebConfig(overrides: Partial<AppConfig>): FirebaseWebClientConfig | null {
+  if ('firebaseWebConfig' in overrides) {
+    return overrides.firebaseWebConfig ?? null;
+  }
+  if (process.env.FIREBASE_WEB_DISABLED === 'true') {
+    return null;
+  }
+  const apiKey = process.env.FIREBASE_WEB_API_KEY;
+  const authDomain = process.env.FIREBASE_WEB_AUTH_DOMAIN;
+  const projectId = process.env.FIREBASE_WEB_PROJECT_ID;
+  const storageBucket = process.env.FIREBASE_WEB_STORAGE_BUCKET;
+  const messagingSenderId = process.env.FIREBASE_WEB_MESSAGING_SENDER_ID;
+  const appId = process.env.FIREBASE_WEB_APP_ID;
+
+  if (apiKey && authDomain && projectId && appId) {
+    return {
+      apiKey,
+      authDomain,
+      projectId,
+      storageBucket: storageBucket ?? `${projectId}.firebasestorage.app`,
+      messagingSenderId: messagingSenderId ?? '',
+      appId
+    };
+  }
+
+  return DEFAULT_FIREBASE_WEB_CONFIG;
 }
 
 export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
@@ -41,6 +90,8 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     process.env.PG_SSL === 'true' ||
     databaseUrl.includes('sslmode=require') ||
     databaseUrl.includes('ssl=true');
+
+  const firebaseWebConfig = loadFirebaseWebConfig(overrides);
 
   return {
     port: Number(process.env.PORT ?? 3000),
@@ -70,11 +121,23 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
         .split(',')
         .map((s) => s.trim().replace(/\s+/g, ''))
         .filter(Boolean),
+    adminEmails:
+      overrides.adminEmails ??
+      (process.env.ADMIN_EMAILS ?? '')
+        .split(',')
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean),
     corsOrigins: (process.env.CORS_ORIGINS ?? 'http://localhost:5173,http://127.0.0.1:5173')
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean),
     firebaseServiceAccountJson: process.env.FIREBASE_SERVICE_ACCOUNT_JSON || undefined,
+    firebaseProjectId:
+      overrides.firebaseProjectId ??
+      process.env.FIREBASE_PROJECT_ID ??
+      firebaseWebConfig?.projectId ??
+      'pagocheckv1',
+    firebaseWebConfig,
     trialDays: Number(process.env.TRIAL_DAYS ?? 14),
     graceHours: Number(process.env.GRACE_HOURS ?? 48),
     maxWorkersPerTenant: Number(process.env.MAX_WORKERS_PER_TENANT ?? 5),

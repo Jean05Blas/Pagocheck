@@ -16,7 +16,7 @@ async function main() {
 
   const { app } = await buildApp({ config });
   await app.listen({ port: config.port, host: config.host });
-  app.log.info(`YapeVoz Backend listening on http://${config.host}:${config.port}`);
+  app.log.info(`PagoAlert Backend listening on http://${config.host}:${config.port}`);
 
   const shutdown = async (signal: string) => {
     app.log.info(`Received ${signal}, closing server...`);

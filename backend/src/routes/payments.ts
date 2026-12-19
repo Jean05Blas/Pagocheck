@@ -5,7 +5,7 @@ import type { createAuthHooks } from '../middleware/auth.js';
 import type { FcmSender } from '../services/fcmService.js';
 import type { RealtimeService } from '../services/realtimeService.js';
 import type { BackendStore } from '../store/store.js';
-import { getLimaStartOfDayMs } from '../utils/time.js';
+import { getLimaStartOfDayMs, isDeviceMutedNow, isDevicePausedNow } from '../utils/time.js';
 
 const ingestPaymentSchema = z.object({
   client_event_id: z.string().uuid(),
@@ -137,7 +137,7 @@ export async function registerPaymentRoutes(
         }
 
         const eventType = body.is_grouped_summary ? 'payment.grouped_summary' : 'payment.new';
-        const eventPayload = {
+        const baseEventPayload = {
           id: result.payment.id,
           provider: result.payment.provider,
           amount_cents: result.payment.amount_cents,
@@ -148,28 +148,55 @@ export async function registerPaymentRoutes(
           is_grouped_summary: result.payment.is_grouped_summary
         };
 
-        const workerTokens = await store.getActiveWorkerFcmTokens(claims.tid, claims.rid);
-
-        await Promise.all([
-          realtime.publishToRegister(claims.tid, claims.rid, {
+        const workers = await store.getActiveWorkersForRegister(claims.tid, claims.rid);
+        const fcmTokensToNotify: string[] = [];
+        const deliveries: Array<Promise<unknown>> = [
+          // Owner Web Portal always sees live payments on its dedicated register channel
+          realtime.publishToWebRegister(claims.tid, claims.rid, {
             type: eventType,
             event_id: result.payment.id,
             emitted_at: nowMs,
-            data: eventPayload
-          }),
-          fcm.sendHighPriorityData(workerTokens, {
-            event_id: result.payment.id,
-            type: eventType,
-            provider: result.payment.provider,
-            amount_cents: String(result.payment.amount_cents),
-            currency: result.payment.currency,
-            sender_name: result.payment.sender_name,
-            security_code: ephemeralSecCode ?? undefined,
-            occurred_at_ms: String(result.payment.occurred_at_ms),
-            emitted_at: String(nowMs),
-            is_grouped_summary: String(result.payment.is_grouped_summary)
+            data: { ...baseEventPayload, muted: false }
           })
-        ]);
+        ];
+
+        // Per-worker delivery on individual device:{id} channel (respects pause vs mute vs normal)
+        for (const w of workers) {
+          if (isDevicePausedNow(w, nowMs)) {
+            continue; // Paused: NO WS event and NO FCM
+          }
+          const muted = isDeviceMutedNow(w, nowMs);
+          deliveries.push(
+            realtime.publishToDevice(w.id, {
+              type: eventType,
+              event_id: result.payment.id,
+              emitted_at: nowMs,
+              data: { ...baseEventPayload, muted }
+            })
+          );
+          if (!muted && w.fcm_token) {
+            fcmTokensToNotify.push(w.fcm_token);
+          }
+        }
+
+        if (fcmTokensToNotify.length > 0) {
+          deliveries.push(
+            fcm.sendHighPriorityData(fcmTokensToNotify, {
+              event_id: result.payment.id,
+              type: eventType,
+              provider: result.payment.provider,
+              amount_cents: String(result.payment.amount_cents),
+              currency: result.payment.currency,
+              sender_name: result.payment.sender_name,
+              security_code: ephemeralSecCode ?? undefined,
+              occurred_at_ms: String(result.payment.occurred_at_ms),
+              emitted_at: String(nowMs),
+              is_grouped_summary: String(result.payment.is_grouped_summary)
+            })
+          );
+        }
+
+        await Promise.all(deliveries);
       }
 
       return reply.code(201).send({
@@ -189,30 +216,47 @@ export async function registerPaymentRoutes(
       const claims = request.auth!;
       const query = request.query as { since_ts?: string };
       const sinceTs = Number(query.since_ts ?? 0) || 0;
-      const todayStartMs = getLimaStartOfDayMs(Date.now());
+      const nowMs = Date.now();
+      const todayStartMs = getLimaStartOfDayMs(nowMs);
 
-      const [tenant, items] = await Promise.all([
+      const [tenant, workerDevice, items] = await Promise.all([
         store.getTenantById(claims.tid),
+        store.getDeviceById(claims.sub),
         store.getWorkerTodayPayments(claims.tid, claims.rid, sinceTs, todayStartMs)
       ]);
 
+      const isPaused = workerDevice ? isDevicePausedNow(workerDevice, nowMs) : false;
+      const isMuted = workerDevice ? isDeviceMutedNow(workerDevice, nowMs) : false;
       const showSecCode = Boolean(tenant?.settings.show_security_code);
 
-      const enriched = await Promise.all(
-        items.map(async (p) => ({
-          id: p.id,
-          provider: p.provider,
-          amount_cents: p.amount_cents,
-          currency: p.currency,
-          sender_name: p.sender_name,
-          security_code:
-            showSecCode && p.has_security_code ? await store.getEphemeralSecurityCode(p.id) : null,
-          occurred_at_ms: p.occurred_at_ms,
-          is_grouped_summary: p.is_grouped_summary
-        }))
-      );
+      const enriched = isPaused
+        ? []
+        : await Promise.all(
+            items.map(async (p) => ({
+              id: p.id,
+              provider: p.provider,
+              amount_cents: p.amount_cents,
+              currency: p.currency,
+              sender_name: p.sender_name,
+              security_code:
+                showSecCode && p.has_security_code
+                  ? await store.getEphemeralSecurityCode(p.id)
+                  : null,
+              occurred_at_ms: p.occurred_at_ms,
+              is_grouped_summary: p.is_grouped_summary
+            }))
+          );
 
-      return { items: enriched };
+      return {
+        items: enriched,
+        device_state: {
+          alias: workerDevice?.alias ?? null,
+          is_muted: isMuted,
+          muted_until: workerDevice?.muted_until ?? null,
+          is_paused: isPaused,
+          paused_until: workerDevice?.paused_until ?? null
+        }
+      };
     }
   );
 
